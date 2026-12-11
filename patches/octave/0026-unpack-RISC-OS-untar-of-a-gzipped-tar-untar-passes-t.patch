@@ -1,0 +1,46 @@
+From 17499d559578627d93495a4b8b842798400f900b Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 10:23:18 +0200
+Subject: [PATCH 26/44] unpack (RISC OS): untar of a gzipped tar (untar passes
+ "tar"): spot gzip by its magic, as GNU tar does
+---
+ scripts/miscellaneous/unpack.m | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/scripts/miscellaneous/unpack.m b/scripts/miscellaneous/unpack.m
+index 189f65d..bada2b5 100644
+--- a/scripts/miscellaneous/unpack.m
++++ b/scripts/miscellaneous/unpack.m
+@@ -357,6 +357,12 @@ endfunction
+ ## RISC OS: unpack FILE (type EXT) into folder DIR without external tools.
+ function filelist = riscos_unpack (file, dir, ext)
+ 
++  ## untar () asks for "tar" whatever the file is; GNU tar spots gzip
++  ## itself, so do the same here.
++  if (strcmp (ext, "tar") && is_gzip (file))
++    ext = "targz";
++  endif
++
+   switch (ext)
+     case {"zip", "tar"}
+       filelist = riscos_unpack_archive (file, dir, ext);
+@@ -425,6 +431,16 @@ function filelist = riscos_unpack_archive (file, dir, ext)
+ 
+ endfunction
+ 
++function tf = is_gzip (file)
++  tf = false;
++  fid = fopen (file, "rb");
++  if (fid >= 0)
++    magic = fread (fid, 2, "uint8=>uint8")';
++    fclose (fid);
++    tf = isequal (magic, uint8 ([0x1F, 0x8B]));
++  endif
++endfunction
++
+ function files = list_tree (p)
+   if (isfolder (p))
+     files = {};
+-- 
+2.43.0
+

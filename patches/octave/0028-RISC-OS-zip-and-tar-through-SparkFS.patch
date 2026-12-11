@@ -1,0 +1,247 @@
+From 53e50d6b496269c00f7663e2c4aace8dde273aa3 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:15:19 +0200
+Subject: [PATCH 28/44] RISC OS: zip and tar through SparkFS
+
+There is no zip or tar command.  *SparkFSCreate makes an empty archive
+(SparkFS types 4 = zip, 7 = tar), which is then filled by copying the files
+in with the archive opened as a folder (__riscos_imagefs__).  New built-in
+__riscos_name__ gives the RISC OS name of a file for * commands.
+---
+ libinterp/corefcn/riscos.cc                   |  19 +++
+ scripts/miscellaneous/module.mk               |   1 +
+ .../private/__riscos_archive__.m              | 142 ++++++++++++++++++
+ scripts/miscellaneous/tar.m                   |   6 +
+ scripts/miscellaneous/zip.m                   |  10 ++
+ 5 files changed, 178 insertions(+)
+ create mode 100644 scripts/miscellaneous/private/__riscos_archive__.m
+
+diff --git a/libinterp/corefcn/riscos.cc b/libinterp/corefcn/riscos.cc
+index a073640..b8b7dab 100644
+--- a/libinterp/corefcn/riscos.cc
++++ b/libinterp/corefcn/riscos.cc
+@@ -177,4 +177,23 @@ with zlib (there is no gzip command on RISC OS).
+ #endif
+ }
+ 
++DEFUN (__riscos_name__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {@var{roname} =} __riscos_name__ (@var{name})
++Undocumented internal function.  Return the RISC OS name of the Unix-style
++file name @var{name}, for use in * commands.
++@end deftypefn */)
++{
++  if (args.length () != 1)
++    print_usage ();
++
++  std::string name = args(0).xstring_value ("__riscos_name__: NAME must be a string");
++
++#if defined (__riscos__)
++  return ovl (riscos_name (name));
++#else
++  return ovl (name);
++#endif
++}
++
+ OCTAVE_END_NAMESPACE(octave)
+diff --git a/scripts/miscellaneous/module.mk b/scripts/miscellaneous/module.mk
+index b251789..b97044f 100644
+--- a/scripts/miscellaneous/module.mk
++++ b/scripts/miscellaneous/module.mk
+@@ -4,6 +4,7 @@ FCN_FILE_DIRS += \
+ 
+ %canon_reldir%_PRIVATE_FCN_FILES = \
+   %reldir%/private/__memoize__.m \
++  %reldir%/private/__riscos_archive__.m \
+   %reldir%/private/__riscos_copy__.m \
+   %reldir%/private/__publish_html_output__.m \
+   %reldir%/private/__publish_latex_output__.m \
+diff --git a/scripts/miscellaneous/private/__riscos_archive__.m b/scripts/miscellaneous/private/__riscos_archive__.m
+new file mode 100644
+index 0000000..f0c84ef
+--- /dev/null
++++ b/scripts/miscellaneous/private/__riscos_archive__.m
+@@ -0,0 +1,142 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {@var{filelist} =} __riscos_archive__ (@var{type}, @var{archive}, @var{files}, @var{rootdir})
++## Undocumented internal function.  Create a zip or tar archive on RISC OS,
++## where there is no zip or tar command: SparkFS makes an empty archive,
++## then the files are copied into it, with the archive opened as a folder.
++## @end deftypefn
++
++function filelist = __riscos_archive__ (type, archive, files, rootdir)
++
++  caller = type;
++  switch (type)
++    case "zip"
++      sparktype = 4;     # SparkFS archive type numbers
++      filetype = 0xDDC;
++    case "tar"
++      sparktype = 7;
++      filetype = 0xC46;
++    otherwise
++      error ("__riscos_archive__: unknown archive type '%s'", type);
++  endswitch
++
++  ## Expand FILES (names or patterns, relative to ROOTDIR) to a list of
++  ## files and folders, relative to ROOTDIR.
++  rootdir = make_absolute_filename (rootdir);
++  entries = {};
++  for i = 1:numel (files)
++    f = files{i};
++    if (is_absolute_filename (f))
++      matches = glob (f);
++      pdir = "";
++    else
++      matches = glob (fullfile (rootdir, f));
++      pdir = fileparts (f);
++    endif
++    if (isempty (matches))
++      error ("%s: no file matches '%s'", caller, f);
++    endif
++    for j = 1:numel (matches)
++      ## The name in the archive: F's folder part (relative to ROOTDIR) and
++      ## the leaf glob found.  (glob may spell ROOTDIR differently.)
++      [~, n, e] = fileparts (matches{j});
++      if (isempty (pdir))
++        rel = [n e];
++      else
++        rel = [pdir "/" n e];
++      endif
++      entries = [entries; list_tree(matches{j}, rel)];
++    endfor
++  endfor
++
++  ## A new, empty archive (replacing any old one, as tar does; zip -r would
++  ## add to it, but starting afresh keeps one copy of each name).
++  if (exist (archive, "file"))
++    delete (archive);
++  endif
++  [status, output] = system (sprintf ("SparkFSCreate %d %s", sparktype,
++                                      __riscos_name__ (archive)));
++  if (status != 0 || ! exist (archive, "file"))
++    error ("%s: could not create %s (is !SparkFS running?): %s",
++           caller, archive, strtrim (output));
++  endif
++
++  ft = __riscos_filetype__ (archive);
++  if (ft != filetype && ft != 0x1000)  # 0x1000: SparkFS has it open
++    __riscos_filetype__ (archive, filetype);
++  endif
++
++  old = __riscos_imagefs__ (true);
++  unwind_protect
++    if (! isfolder (archive))
++      error ("%s: SparkFS is needed to write %s files; run !SparkFS",
++             caller, type);
++    endif
++    filelist = {};
++    for i = 1:rows (entries)
++      [src, rel, isdir] = entries{i,:};
++      dst = fullfile (archive, rel);
++      if (isdir)
++        if (! isfolder (dst))
++          [ok, msg] = mkdir (dst);
++          if (! ok)
++            error ("%s: cannot make %s in %s: %s", caller, rel, archive, msg);
++          endif
++        endif
++        filelist{end+1,1} = [rel "/"];
++      else
++        d = fileparts (dst);
++        if (! isfolder (d))
++          mkdir (d);
++        endif
++        [ok, msg] = copyfile (src, dst);
++        if (! ok)
++          error ("%s: cannot add %s to %s: %s", caller, rel, archive, msg);
++        endif
++        filelist{end+1,1} = rel;
++      endif
++    endfor
++  unwind_protect_cleanup
++    __riscos_imagefs__ (old);
++  end_unwind_protect
++
++endfunction
++
++## One row {source, name in the archive, is a folder} for NAME and, for a
++## folder, for everything inside it.
++function rows = list_tree (name, rel)
++
++  rel = strrep (rel, filesep (), "/");
++  if (isfolder (name))
++    rows = {name, rel, true};
++    d = dir (name);
++    d = d(! ismember ({d.name}, {".", ".."}));
++    for k = 1:numel (d)
++      rows = [rows; list_tree(fullfile (name, d(k).name), [rel "/" d(k).name])];
++    endfor
++  else
++    rows = {name, rel, false};
++  endif
++
++endfunction
+diff --git a/scripts/miscellaneous/tar.m b/scripts/miscellaneous/tar.m
+index b5030e8..293d9ca 100644
+--- a/scripts/miscellaneous/tar.m
++++ b/scripts/miscellaneous/tar.m
+@@ -60,6 +60,12 @@ function filelist = tar (tarfile, files, rootdir = ".")
+ 
+   tarfile = make_absolute_filename (tarfile);
+ 
++  ## RISC OS has no tar command: SparkFS writes the archive.
++  if (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++    filelist = __riscos_archive__ ("tar", tarfile, files, rootdir);
++    return;
++  endif
++
+   if (ispc)
+     ## Change tarfile into a mingw style acceptable for tar
+     tarfile = __w2mpth__ (tarfile);
+diff --git a/scripts/miscellaneous/zip.m b/scripts/miscellaneous/zip.m
+index 55834fa..30fd26c 100644
+--- a/scripts/miscellaneous/zip.m
++++ b/scripts/miscellaneous/zip.m
+@@ -60,6 +60,16 @@ function filelist = zip (zipfile, files, rootdir = ".")
+ 
+   zipfile = make_absolute_filename (zipfile);
+ 
++  ## RISC OS has no zip command: SparkFS writes the archive.
++  if (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++    [~, ~, ext] = fileparts (zipfile);
++    if (isempty (ext))
++      zipfile = [zipfile ".zip"];  # as the zip command does
++    endif
++    filelist = __riscos_archive__ ("zip", zipfile, files, rootdir);
++    return;
++  endif
++
+   ## FIXME: This is a lot of processing that could be done by the shell
+   ##        if Octave had a way to call system without passing a single string.
+   ## Escape bad shell characters
+-- 
+2.43.0
+

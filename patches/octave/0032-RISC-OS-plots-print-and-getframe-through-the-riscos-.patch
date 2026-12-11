@@ -1,0 +1,155 @@
+From 51f200ce16add9e5bc51e61890367db2216bd4b8 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 18:21:20 +0200
+Subject: [PATCH 32/44] RISC OS plots: print and getframe through the riscos
+ toolkit
+
+- print and getframe treat riscos like qt (pixel renderer, invisible figures).
+- The toolkit draws at __device_pixel_ratio__ (print's resolution / 72).
+- FreeType: cache faces (configure's FT_Reference_Face test failed with a
+  static FreeType) and keep font files in memory: print 21 s -> 0.8 s.
+---
+ libinterp/corefcn/ft-text-renderer.cc         | 33 +++++++++++++++++++
+ libinterp/corefcn/riscos-toolkit.cc           | 11 +++++--
+ .../util/__check_rendering_capability__.m     |  3 +-
+ .../plot/util/private/__print_parse_opts__.m  |  6 ++--
+ 4 files changed, 46 insertions(+), 7 deletions(-)
+
+diff --git a/libinterp/corefcn/ft-text-renderer.cc b/libinterp/corefcn/ft-text-renderer.cc
+index 273f762..bfdfa24 100644
+--- a/libinterp/corefcn/ft-text-renderer.cc
++++ b/libinterp/corefcn/ft-text-renderer.cc
+@@ -27,6 +27,13 @@
+ #  include "config.h"
+ #endif
+ 
++// RISC OS: FreeType is static (with libpng), so configure's link test for
++// FT_Reference_Face failed; it is there.  Without it no font is cached and
++// every text measurement loads the font file again.
++#if defined (__riscos__) && defined (HAVE_FREETYPE) && ! defined (HAVE_FT_REFERENCE_FACE)
++#  define HAVE_FT_REFERENCE_FACE 1
++#endif
++
+ #include "base-text-renderer.h"
+ #include "ft-text-renderer.h"
+ 
+@@ -53,6 +60,8 @@
+ #include <cwchar>
+ #include <map>
+ #include <utility>
++#include <cstdio>
++#include <vector>
+ 
+ #include "singleton-cleanup.h"
+ #include "unistr-wrappers.h"
+@@ -399,7 +408,31 @@ private:
+       {
+         std::string ascii_file = sys::get_ASCII_filename (file);
+ 
++#if defined (__riscos__)
++        // Fonts are loaded again for every size; keep each file in memory
++        // rather than reading it from disc each time (seconds per print).
++        static std::map<std::string, std::vector<FT_Byte>> font_files;
++        auto ff = font_files.find (ascii_file);
++        if (ff == font_files.end ())
++          {
++            std::vector<FT_Byte> data;
++            std::FILE *fp = std::fopen (ascii_file.c_str (), "rb");
++            if (fp)
++              {
++                FT_Byte buf[65536];
++                std::size_t n;
++                while ((n = std::fread (buf, 1, sizeof (buf), fp)) > 0)
++                  data.insert (data.end (), buf, buf + n);
++                std::fclose (fp);
++              }
++            ff = font_files.emplace (ascii_file, std::move (data)).first;
++          }
++        if (ff->second.empty ()
++            || FT_New_Memory_Face (m_library, ff->second.data (),
++                                   ff->second.size (), 0, &retval))
++#else
+         if (FT_New_Face (m_library, ascii_file.c_str (), 0, &retval))
++#endif
+           ::warning ("ft_manager: unable to load font: %s", file.c_str ());
+ #if defined (HAVE_FT_REFERENCE_FACE)
+         else
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index dfd4069..22ec8be 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -197,9 +197,14 @@ public:
+     figure::properties& fp
+       = dynamic_cast<figure::properties&> (fig.get_properties ());
+ 
++    // print sets __device_pixel_ratio__ to (resolution / 72): draw that
++    // many more pixels, as the renderer scales text and lines by it.
+     Matrix bb = fp.get_boundingbox (true);
+-    int w = static_cast<int> (bb(2) + 0.5);
+-    int h = static_cast<int> (bb(3) + 0.5);
++    double dpr = fp.get___device_pixel_ratio__ ();
++    if (! (dpr > 0))
++      dpr = 1;
++    int w = static_cast<int> (bb(2) * dpr + 0.5);
++    int h = static_cast<int> (bb(3) * dpr + 0.5);
+     if (w < 1 || h < 1)
+       error ("riscos toolkit: the figure has no size");
+ 
+@@ -208,6 +213,7 @@ public:
+     opengl_functions glfcns;
+     opengl_renderer r (glfcns);
+     r.set_viewport (w, h);
++    r.set_device_pixel_ratio (dpr);
+     r.draw (fig);
+     r.finish ();
+ 
+@@ -258,7 +264,6 @@ draws figures with OpenGL through EGL (RISC3D).
+ #if defined (HAVE_OPENGL) && defined (__riscos__)
+   if (! octave::toolkit_loaded)
+     {
+-      interp.mlock ();
+       octave::gtk_manager& gtk_mgr = interp.get_gtk_manager ();
+       octave::graphics_toolkit tk (new octave::riscos_graphics_toolkit ());
+       gtk_mgr.load_toolkit (tk);
+diff --git a/scripts/plot/util/__check_rendering_capability__.m b/scripts/plot/util/__check_rendering_capability__.m
+index e723f31..62d07f0 100644
+--- a/scripts/plot/util/__check_rendering_capability__.m
++++ b/scripts/plot/util/__check_rendering_capability__.m
+@@ -36,7 +36,8 @@ function __check_rendering_capability__ (who, fig)
+ 
+   toolkit = get (fig, "__graphics_toolkit__");
+ 
+-  if (strcmp (toolkit, "qt"))
++  ## qt and riscos (RISC OS, EGL) draw invisible figures off-screen.
++  if (any (strcmp (toolkit, {"qt", "riscos"})))
+     return;
+   endif
+ 
+diff --git a/scripts/plot/util/private/__print_parse_opts__.m b/scripts/plot/util/private/__print_parse_opts__.m
+index c1097e9..8ce5079 100644
+--- a/scripts/plot/util/private/__print_parse_opts__.m
++++ b/scripts/plot/util/private/__print_parse_opts__.m
+@@ -266,7 +266,7 @@ function arg_st = __print_parse_opts__ (varargin)
+   endif
+ 
+   if (strcmp (arg_st.renderer, "auto"))
+-    if (opengl_ok && strcmp (graphics_toolkit (arg_st.figure), "qt"))
++    if (opengl_ok && any (strcmp (graphics_toolkit (arg_st.figure), {"qt", "riscos"})))
+       arg_st.renderer = "opengl";
+     else
+       arg_st.renderer = "painters";
+@@ -275,9 +275,9 @@ function arg_st = __print_parse_opts__ (varargin)
+     arg_st.renderer = "painters";
+     warning (['print: unsupported output format "%s" for renderer ', ...
+               '"opengl".'], arg_st.devopt);
+-  elseif (! strcmp (graphics_toolkit (arg_st.figure), "qt")
++  elseif (! any (strcmp (graphics_toolkit (arg_st.figure), {"qt", "riscos"}))
+           && strcmp (arg_st.renderer, "opengl"))
+-    ## The opengl renderer only works with the "qt" toolkit
++    ## The opengl renderer only works with the "qt" and "riscos" toolkits
+     arg_st.renderer = "painters";
+     warning ('Octave:print:unsupported-renderer',
+              'print: "opengl" renderer unsupported for "%s" toolkit',
+-- 
+2.43.0
+

@@ -1,0 +1,83 @@
+From ba406c32e9fe75029a05439c4c30c1c825f12f7f Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 12:07:46 +0200
+Subject: [PATCH 11/44] gsvd: on RISC OS refer to the LAPACK *ggsvd3/*ggsvd
+ routines directly (dlsym can't search the program); was a null-pointer call
+---
+ liboctave/numeric/gsvd.cc | 53 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+
+diff --git a/liboctave/numeric/gsvd.cc b/liboctave/numeric/gsvd.cc
+index b80b24d..e06a084 100644
+--- a/liboctave/numeric/gsvd.cc
++++ b/liboctave/numeric/gsvd.cc
+@@ -53,6 +53,57 @@ static bool gsvd_initialized = false;
+ #define xSTRINGIZE(x) #x
+ #define STRINGIZE(x) xSTRINGIZE(x)
+ 
++#if defined (__riscos__)
++// RISC OS: dlsym can't look a symbol up in the program itself, so
++// "dynamic_library ("")" finds nothing and gsvd called a null pointer.
++// The LAPACK routines are linked in (OpenBLAS), so refer to them directly;
++// weak, so a LAPACK without the *ggsvd3 routines falls back to *ggsvd.
++extern "C"
++{
++  // Own names bound to the LAPACK symbols, so they don't clash with
++  // lo-lapack.h's prototypes.
++  void riscos_dggsvd3 () __asm__ (STRINGIZE (F77_FUNC (dggsvd3, DGGSVD3))) __attribute__ ((weak));
++  void riscos_sggsvd3 () __asm__ (STRINGIZE (F77_FUNC (sggsvd3, SGGSVD3))) __attribute__ ((weak));
++  void riscos_zggsvd3 () __asm__ (STRINGIZE (F77_FUNC (zggsvd3, ZGGSVD3))) __attribute__ ((weak));
++  void riscos_cggsvd3 () __asm__ (STRINGIZE (F77_FUNC (cggsvd3, CGGSVD3))) __attribute__ ((weak));
++  void riscos_dggsvd () __asm__ (STRINGIZE (F77_FUNC (dggsvd, DGGSVD))) __attribute__ ((weak));
++  void riscos_sggsvd () __asm__ (STRINGIZE (F77_FUNC (sggsvd, SGGSVD))) __attribute__ ((weak));
++  void riscos_zggsvd () __asm__ (STRINGIZE (F77_FUNC (zggsvd, ZGGSVD))) __attribute__ ((weak));
++  void riscos_cggsvd () __asm__ (STRINGIZE (F77_FUNC (cggsvd, CGGSVD))) __attribute__ ((weak));
++}
++
++static void
++initialize_gsvd ()
++{
++  if (gsvd_initialized)
++    return;
++
++  have_DGGSVD3 = (riscos_dggsvd3 != nullptr);
++
++  if (have_DGGSVD3)
++    {
++      gsvd_fcn["dg"] = reinterpret_cast<void *> (riscos_dggsvd3);
++      gsvd_fcn["sg"] = reinterpret_cast<void *> (riscos_sggsvd3);
++      gsvd_fcn["zg"] = reinterpret_cast<void *> (riscos_zggsvd3);
++      gsvd_fcn["cg"] = reinterpret_cast<void *> (riscos_cggsvd3);
++    }
++  else
++    {
++      gsvd_fcn["dg"] = reinterpret_cast<void *> (riscos_dggsvd);
++      gsvd_fcn["sg"] = reinterpret_cast<void *> (riscos_sggsvd);
++      gsvd_fcn["zg"] = reinterpret_cast<void *> (riscos_zggsvd);
++      gsvd_fcn["cg"] = reinterpret_cast<void *> (riscos_cggsvd);
++    }
++
++  if (! gsvd_fcn["dg"])
++    (*current_liboctave_error_handler)
++      ("gsvd: LAPACK has neither DGGSVD3 nor DGGSVD");
++
++  gsvd_initialized = true;
++}
++
++#else
++
+ static void
+ initialize_gsvd ()
+ {
+@@ -85,6 +136,8 @@ initialize_gsvd ()
+   gsvd_initialized = true;
+ }
+ 
++#endif
++
+ /* Clean up macro namespace as soon as we are done using them */
+ #undef xSTRINGIZE
+ #undef STRINGIZE
+-- 
+2.43.0
+

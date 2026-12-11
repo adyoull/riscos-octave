@@ -1,0 +1,26 @@
+From fe803986015f7f944990e236521b0f3e7266ad01 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:27:01 +0200
+Subject: [PATCH 14/44] main-cli: define __stack_size without extern C
+ (features.h declares it plain)
+---
+ src/main-cli.cc | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/main-cli.cc b/src/main-cli.cc
+index 351007c..0b70f8a 100644
+--- a/src/main-cli.cc
++++ b/src/main-cli.cc
+@@ -68,7 +68,8 @@
+ // (Linux gives 8 MB); 1 MB overflowed between depth 500 and 700 of a
+ // recursive .m function.  It is only address space until it is used.
+ 
+-extern "C" { int __stack_size = 16 << 20; }
++// (features.h declares it without extern "C"; variable names are not mangled.)
++int __stack_size = 16 << 20;
+ 
+ extern "C" int pthread_mwc_default_np (int) __attribute__ ((weak));
+ extern "C" void openblas_set_num_threads (int) __attribute__ ((weak));
+-- 
+2.43.0
+

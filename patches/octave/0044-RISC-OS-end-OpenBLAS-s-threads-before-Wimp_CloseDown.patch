@@ -1,0 +1,72 @@
+From 855728d976387cc78460af2237639083a124e064 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:09:24 +0200
+Subject: [PATCH 44/44] RISC OS: end OpenBLAS's threads before Wimp_CloseDown
+ (exit froze the Pi)
+
+On the Pi (MWC 0.46c, UnixLib rc64) typing exit froze the whole desktop.
+UnixLib's exit trace showed Octave's close_down complete, then OpenBLAS's
+library destructor joining its three pool threads: two already "killed",
+the third's MWC state word reading 0x220 (freed and reused).  MWC stops a
+Wimp task's threads at Wimp_CloseDown, so the late join waited for ever
+on core 0.  ROL's freed words happened to read as ended.
+
+Call blas_thread_shutdown_ from riscos_wimp's close hook (before
+Wimp_CloseDown), and from an atexit handler when Octave isn't a desktop
+task; OpenBLAS's destructor then has nothing left to join.
+
+Pi: engine_tests 18/18 (2.4 s), then exit, twice: clean, no task left;
+the trace shows the three threads finish (state 3) inside close_down.
+---
+ src/main-cli.cc | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/main-cli.cc b/src/main-cli.cc
+index ab0d0d9..62930df 100644
+--- a/src/main-cli.cc
++++ b/src/main-cli.cc
+@@ -77,6 +77,23 @@ int __stack_size = 16 << 20;
+ 
+ extern "C" int pthread_mwc_default_np (int) __attribute__ ((weak));
+ extern "C" void openblas_set_num_threads (int) __attribute__ ((weak));
++extern "C" int blas_thread_shutdown_ (void) __attribute__ ((weak));
++
++// OpenBLAS's own library destructor joins its pool's threads late in the
++// exit.  By then they are gone: MWC stops a Wimp task's threads at
++// Wimp_CloseDown, and UnixLib's exit stops and forgets the rest, and the
++// join watches a freed MWC state word that never reads as ended.  On the
++// Pi (MWC 0.46c, UnixLib rc64) the desktop froze at exit; on ROL the freed
++// words happened to read as ended.  So end the pool while its threads are
++// live: from riscos_wimp's close hook (before Wimp_CloseDown), or from an
++// atexit handler when Octave isn't a desktop task.  OpenBLAS's destructor
++// then has nothing left to join.
++static void
++riscos_stop_blas_threads ()
++{
++  if (blas_thread_shutdown_)
++    blas_thread_shutdown_ ();
++}
+ 
+ static void
+ riscos_use_cores ()
+@@ -105,6 +122,7 @@ riscos_use_cores ()
+     n = 1;
+   if (openblas_set_num_threads)
+     openblas_set_num_threads (static_cast<int> (n));
++  std::atexit (riscos_stop_blas_threads);
+ }
+ #endif
+ 
+@@ -208,6 +226,9 @@ main (int argc, char **argv)
+   if (std::getenv ("Octave$Wimp")
+       && octave::riscos_wimp::start ("Octave"))
+     {
++      // Before Wimp_CloseDown: MWC stops a closing task's threads and
++      // frees their records, so OpenBLAS's pool must be ended first.
++      octave::riscos_wimp::add_close_hook (riscos_stop_blas_threads);
+       riscos_argv.insert (riscos_argv.begin () + 1, riscos_interactive);
+       argc = static_cast<int> (riscos_argv.size ());
+       riscos_argv.push_back (nullptr);
+-- 
+2.43.0
+

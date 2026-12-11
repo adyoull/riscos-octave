@@ -1,0 +1,1855 @@
+From 2e0bcc0455b9a16251c991dfece955ce2c1048c7 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 17:55:26 +0200
+Subject: [PATCH 31/44] RISC OS: riscos graphics toolkit through EGL; PNG and
+ sprite image files
+
+- GL entry points come from eglGetProcAddress (riscos-gl.h/.cc): Octave links
+  no GL library and talks to EGL only; RISC3D picks GPU or software.
+- riscos-toolkit.cc: figures drawn by opengl_renderer into an EGL pbuffer
+  (getframe, raster print).  No desktop windows yet.
+- riscos-image.cc: PNG through libpng (read/write/info) and RISC OS sprites
+  (write); imformats lists them when there is no GraphicsMagick.
+---
+ libinterp/corefcn/gl-render.cc             |   2 +-
+ libinterp/corefcn/module.mk                |   6 +-
+ libinterp/corefcn/oct-opengl.h             | 159 ++++-----
+ libinterp/corefcn/riscos-gl.cc             | 255 +++++++++++++++
+ libinterp/corefcn/riscos-gl.h              | 106 ++++++
+ libinterp/corefcn/riscos-image.cc          | 359 +++++++++++++++++++++
+ libinterp/corefcn/riscos-toolkit.cc        | 288 +++++++++++++++++
+ scripts/image/imformats.m                  |  34 ++
+ scripts/image/module.mk                    |   3 +
+ scripts/image/private/__riscos_imfinfo__.m |  42 +++
+ scripts/image/private/__riscos_imread__.m  |  37 +++
+ scripts/image/private/__riscos_imwrite__.m |  80 +++++
+ scripts/plot/util/graphics_toolkit.m       |   3 +
+ 13 files changed, 1296 insertions(+), 78 deletions(-)
+ create mode 100644 libinterp/corefcn/riscos-gl.cc
+ create mode 100644 libinterp/corefcn/riscos-gl.h
+ create mode 100644 libinterp/corefcn/riscos-image.cc
+ create mode 100644 libinterp/corefcn/riscos-toolkit.cc
+ create mode 100644 scripts/image/private/__riscos_imfinfo__.m
+ create mode 100644 scripts/image/private/__riscos_imread__.m
+ create mode 100644 scripts/image/private/__riscos_imwrite__.m
+
+diff --git a/libinterp/corefcn/gl-render.cc b/libinterp/corefcn/gl-render.cc
+index 0efa468..073b5cd 100644
+--- a/libinterp/corefcn/gl-render.cc
++++ b/libinterp/corefcn/gl-render.cc
+@@ -193,7 +193,7 @@ opengl_texture::create (opengl_functions& glfcns, const octave_value& data)
+       // Return early if the image data are larger than the texture
+       // can hold
+       int max_size;
+-      glGetIntegerv (GL_MAX_TEXTURE_SIZE, &max_size);
++      OCTAVE_GL (glGetIntegerv) (GL_MAX_TEXTURE_SIZE, &max_size);
+       static bool warned = false;
+       if (h > max_size || w > max_size)
+         {
+diff --git a/libinterp/corefcn/module.mk b/libinterp/corefcn/module.mk
+index e84b621..ef3fa25 100644
+--- a/libinterp/corefcn/module.mk
++++ b/libinterp/corefcn/module.mk
+@@ -106,7 +106,8 @@ NOINSTALL_COREFCN_INC = \
+   %reldir%/interpreter-private.h \
+   %reldir%/mex-private.h \
+   %reldir%/oct-hdf5.h \
+-  %reldir%/oct-opengl.h
++  %reldir%/oct-opengl.h \
++  %reldir%/riscos-gl.h
+ 
+ ## oct-tex-parser.h is in the SRC list so that it will be distributed
+ ## but not installed.
+@@ -271,6 +272,9 @@ COREFCN_SRC = \
+   %reldir%/symscope.cc \
+   %reldir%/symtab.cc \
+   %reldir%/riscos.cc \
++  %reldir%/riscos-gl.cc \
++  %reldir%/riscos-image.cc \
++  %reldir%/riscos-toolkit.cc \
+   %reldir%/syscalls.cc \
+   %reldir%/sysdep.cc \
+   %reldir%/text-engine.cc \
+diff --git a/libinterp/corefcn/oct-opengl.h b/libinterp/corefcn/oct-opengl.h
+index 13c8cec..01b4e68 100644
+--- a/libinterp/corefcn/oct-opengl.h
++++ b/libinterp/corefcn/oct-opengl.h
+@@ -50,6 +50,13 @@
+ 
+ #endif
+ 
++#if defined (HAVE_OPENGL) && defined (__riscos__)
++// GL entry points come from EGL (riscos-gl.h), not from a linked library.
++#  include "riscos-gl.h"
++#else
++#  define OCTAVE_GL(f) ::f
++#endif
++
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
+ class opengl_functions
+@@ -72,396 +79,396 @@ public:
+ 
+   virtual void glAlphaFunc (GLenum fcn, GLclampf ref)
+   {
+-    ::glAlphaFunc (fcn, ref);
++    OCTAVE_GL (glAlphaFunc) (fcn, ref);
+   }
+ 
+   virtual void glBegin (GLenum mode)
+   {
+-    ::glBegin (mode);
++    OCTAVE_GL (glBegin) (mode);
+   }
+ 
+   virtual void glBindTexture (GLenum target, GLuint texture)
+   {
+-    ::glBindTexture (target, texture);
++    OCTAVE_GL (glBindTexture) (target, texture);
+   }
+ 
+   virtual void glBitmap (GLsizei width, GLsizei height, GLfloat xorig,
+                          GLfloat yorig, GLfloat xmove, GLfloat ymove,
+                          const GLubyte *bitmap)
+   {
+-    ::glBitmap (width, height, xorig, yorig, xmove, ymove, bitmap);
++    OCTAVE_GL (glBitmap) (width, height, xorig, yorig, xmove, ymove, bitmap);
+   }
+ 
+   virtual void glBlendFunc (GLenum sfactor, GLenum dfactor)
+   {
+-    ::glBlendFunc (sfactor, dfactor);
++    OCTAVE_GL (glBlendFunc) (sfactor, dfactor);
+   }
+ 
+ #if defined (HAVE_GLBLENDFUNCSEPARATE)
+   virtual void glBlendFuncSeparate (GLenum sfactor, GLenum dfactor,
+                                     GLenum salpha, GLenum dalpha)
+   {
+-    ::glBlendFuncSeparate (sfactor, dfactor, salpha, dalpha);
++    OCTAVE_GL (glBlendFuncSeparate) (sfactor, dfactor, salpha, dalpha);
+   }
+ #endif
+ 
+   virtual void glCallList (GLuint list)
+   {
+-    ::glCallList (list);
++    OCTAVE_GL (glCallList) (list);
+   }
+ 
+   virtual void glClearColor (GLclampf red, GLclampf green, GLclampf blue,
+                              GLclampf alpha)
+   {
+-    ::glClearColor (red, green, blue, alpha);
++    OCTAVE_GL (glClearColor) (red, green, blue, alpha);
+   }
+ 
+   virtual void glClear (GLbitfield mask)
+   {
+-    ::glClear (mask);
++    OCTAVE_GL (glClear) (mask);
+   }
+ 
+   virtual void glClipPlane (GLenum plane, const GLdouble *equation)
+   {
+-    ::glClipPlane (plane, equation);
++    OCTAVE_GL (glClipPlane) (plane, equation);
+   }
+ 
+   virtual void glColor3dv (const GLdouble *v)
+   {
+-    ::glColor3dv (v);
++    OCTAVE_GL (glColor3dv) (v);
+   }
+ 
+   virtual void glColor3f (GLfloat red, GLfloat green, GLfloat blue)
+   {
+-    ::glColor3f (red, green, blue);
++    OCTAVE_GL (glColor3f) (red, green, blue);
+   }
+ 
+   virtual void glColor3fv (const GLfloat *v)
+   {
+-    ::glColor3fv (v);
++    OCTAVE_GL (glColor3fv) (v);
+   }
+ 
+   virtual void glColor4d (GLdouble red, GLdouble green, GLdouble blue,
+                           GLdouble alpha)
+   {
+-    ::glColor4d (red, green, blue, alpha);
++    OCTAVE_GL (glColor4d) (red, green, blue, alpha);
+   }
+ 
+   virtual void glColor4f (GLfloat red, GLfloat green, GLfloat blue,
+                           GLfloat alpha)
+   {
+-    ::glColor4f (red, green, blue, alpha);
++    OCTAVE_GL (glColor4f) (red, green, blue, alpha);
+   }
+ 
+   virtual void glColor4fv (const GLfloat *v)
+   {
+-    ::glColor4fv (v);
++    OCTAVE_GL (glColor4fv) (v);
+   }
+ 
+   virtual void glDeleteLists (GLuint list, GLsizei range)
+   {
+-    ::glDeleteLists (list, range);
++    OCTAVE_GL (glDeleteLists) (list, range);
+   }
+ 
+   virtual void glDeleteTextures (GLsizei n, const GLuint *textures)
+   {
+-    ::glDeleteTextures (n, textures);
++    OCTAVE_GL (glDeleteTextures) (n, textures);
+   }
+ 
+   virtual void glDepthFunc (GLenum fcn)
+   {
+-    ::glDepthFunc (fcn);
++    OCTAVE_GL (glDepthFunc) (fcn);
+   }
+ 
+   virtual void glDisable (GLenum cap)
+   {
+-    ::glDisable (cap);
++    OCTAVE_GL (glDisable) (cap);
+   }
+ 
+   virtual void glDrawPixels (GLsizei width, GLsizei height, GLenum format,
+                              GLenum type, const GLvoid *pixels)
+   {
+-    ::glDrawPixels (width, height, format, type, pixels);
++    OCTAVE_GL (glDrawPixels) (width, height, format, type, pixels);
+   }
+ 
+   virtual void glEdgeFlag (GLboolean flag)
+   {
+-    ::glEdgeFlag (flag);
++    OCTAVE_GL (glEdgeFlag) (flag);
+   }
+ 
+   virtual void glEnable (GLenum cap)
+   {
+-    ::glEnable (cap);
++    OCTAVE_GL (glEnable) (cap);
+   }
+ 
+   virtual void glEndList ()
+   {
+-    ::glEndList ();
++    OCTAVE_GL (glEndList) ();
+   }
+ 
+   virtual void glEnd ()
+   {
+-    ::glEnd ();
++    OCTAVE_GL (glEnd) ();
+   }
+ 
+   virtual void glFinish ()
+   {
+-    ::glFinish ();
++    OCTAVE_GL (glFinish) ();
+   }
+ 
+   virtual GLuint glGenLists (GLsizei range)
+   {
+-    return ::glGenLists (range);
++    return OCTAVE_GL (glGenLists) (range);
+   }
+ 
+   virtual void glGenTextures (GLsizei n, GLuint *textures)
+   {
+-    ::glGenTextures (n, textures);
++    OCTAVE_GL (glGenTextures) (n, textures);
+   }
+ 
+   virtual void glGetBooleanv (GLenum pname, GLboolean *data)
+   {
+-    ::glGetBooleanv (pname, data);
++    OCTAVE_GL (glGetBooleanv) (pname, data);
+   }
+ 
+   virtual void glGetDoublev (GLenum pname, GLdouble *data)
+   {
+-    ::glGetDoublev (pname, data);
++    OCTAVE_GL (glGetDoublev) (pname, data);
+   }
+ 
+   virtual GLenum glGetError ()
+   {
+-    return ::glGetError ();
++    return OCTAVE_GL (glGetError) ();
+   }
+ 
+   virtual void glGetFloatv (GLenum pname, GLfloat *data)
+   {
+-    ::glGetFloatv (pname, data);
++    OCTAVE_GL (glGetFloatv) (pname, data);
+   }
+ 
+   virtual void glGetIntegerv (GLenum pname, GLint *data)
+   {
+-    ::glGetIntegerv (pname, data);
++    OCTAVE_GL (glGetIntegerv) (pname, data);
+   }
+ 
+   virtual const GLubyte * glGetString (GLenum name)
+   {
+-    return ::glGetString (name);
++    return OCTAVE_GL (glGetString) (name);
+   }
+ 
+   virtual void glHint (GLenum target, GLenum mode)
+   {
+-    ::glHint (target, mode);
++    OCTAVE_GL (glHint) (target, mode);
+   }
+ 
+   virtual void glInitNames ()
+   {
+-    ::glInitNames ();
++    OCTAVE_GL (glInitNames) ();
+   }
+ 
+   virtual GLboolean glIsEnabled (GLenum cap)
+   {
+-    return ::glIsEnabled (cap);
++    return OCTAVE_GL (glIsEnabled) (cap);
+   }
+ 
+   virtual void glLightfv (GLenum light, GLenum pname, const GLfloat *params)
+   {
+-    ::glLightfv (light, pname, params);
++    OCTAVE_GL (glLightfv) (light, pname, params);
+   }
+ 
+   virtual void glLineStipple (GLint factor, GLushort pattern)
+   {
+-    ::glLineStipple (factor, pattern);
++    OCTAVE_GL (glLineStipple) (factor, pattern);
+   }
+ 
+   virtual void glLineWidth (GLfloat width)
+   {
+-    ::glLineWidth (width);
++    OCTAVE_GL (glLineWidth) (width);
+   }
+ 
+   virtual void glLoadIdentity ()
+   {
+-    ::glLoadIdentity ();
++    OCTAVE_GL (glLoadIdentity) ();
+   }
+ 
+   virtual void glMaterialf (GLenum face, GLenum pname, GLfloat param)
+   {
+-    ::glMaterialf (face, pname, param);
++    OCTAVE_GL (glMaterialf) (face, pname, param);
+   }
+ 
+   virtual void glMaterialfv (GLenum face, GLenum pname, const GLfloat *params)
+   {
+-    ::glMaterialfv (face, pname, params);
++    OCTAVE_GL (glMaterialfv) (face, pname, params);
+   }
+ 
+   virtual void glMatrixMode (GLenum mode)
+   {
+-    ::glMatrixMode (mode);
++    OCTAVE_GL (glMatrixMode) (mode);
+   }
+ 
+   virtual void glMultMatrixd (const GLdouble *m)
+   {
+-    ::glMultMatrixd (m);
++    OCTAVE_GL (glMultMatrixd) (m);
+   }
+ 
+   virtual void glNewList (GLuint list, GLenum mode)
+   {
+-    ::glNewList (list, mode);
++    OCTAVE_GL (glNewList) (list, mode);
+   }
+ 
+   virtual void glNormal3d (GLdouble nx, GLdouble ny, GLdouble nz)
+   {
+-    ::glNormal3d (nx, ny, nz);
++    OCTAVE_GL (glNormal3d) (nx, ny, nz);
+   }
+ 
+   virtual void glNormal3dv (const GLdouble *v)
+   {
+-    ::glNormal3dv (v);
++    OCTAVE_GL (glNormal3dv) (v);
+   }
+ 
+   virtual void glOrtho (GLdouble left, GLdouble right, GLdouble bottom,
+                         GLdouble top, GLdouble near_val, GLdouble far_val)
+   {
+-    ::glOrtho (left, right, bottom, top, near_val, far_val);
++    OCTAVE_GL (glOrtho) (left, right, bottom, top, near_val, far_val);
+   }
+ 
+   virtual void glPixelStorei (GLenum pname, GLint param)
+   {
+-    ::glPixelStorei (pname, param);
++    OCTAVE_GL (glPixelStorei) (pname, param);
+   }
+ 
+   virtual void glPixelZoom (GLfloat xfactor, GLfloat yfactor)
+   {
+-    ::glPixelZoom (xfactor, yfactor);
++    OCTAVE_GL (glPixelZoom) (xfactor, yfactor);
+   }
+ 
+   virtual void glPolygonMode (GLenum face, GLenum mode)
+   {
+-    ::glPolygonMode (face, mode);
++    OCTAVE_GL (glPolygonMode) (face, mode);
+   }
+ 
+   virtual void glPolygonOffset (GLfloat factor, GLfloat units)
+   {
+-    ::glPolygonOffset (factor, units);
++    OCTAVE_GL (glPolygonOffset) (factor, units);
+   }
+ 
+   virtual void glPopAttrib ()
+   {
+-    ::glPopAttrib ();
++    OCTAVE_GL (glPopAttrib) ();
+   }
+ 
+   virtual void glPopMatrix ()
+   {
+-    ::glPopMatrix ();
++    OCTAVE_GL (glPopMatrix) ();
+   }
+ 
+   virtual void glPopName ()
+   {
+-    ::glPopName ();
++    OCTAVE_GL (glPopName) ();
+   }
+ 
+   virtual void glPushAttrib (GLbitfield mask)
+   {
+-    ::glPushAttrib (mask);
++    OCTAVE_GL (glPushAttrib) (mask);
+   }
+ 
+   virtual void glPushMatrix ()
+   {
+-    ::glPushMatrix ();
++    OCTAVE_GL (glPushMatrix) ();
+   }
+ 
+   virtual void glPushName (GLuint name)
+   {
+-    ::glPushName (name);
++    OCTAVE_GL (glPushName) (name);
+   }
+ 
+   virtual void glRasterPos3d (GLdouble x, GLdouble y, GLdouble z)
+   {
+-    ::glRasterPos3d (x, y, z);
++    OCTAVE_GL (glRasterPos3d) (x, y, z);
+   }
+ 
+   virtual void glReadPixels (GLint x, GLint y, GLsizei width, GLsizei height,
+                              GLenum format, GLenum type, GLvoid *pixels)
+   {
+-    ::glReadPixels (x, y, width, height, format, type, pixels);
++    OCTAVE_GL (glReadPixels) (x, y, width, height, format, type, pixels);
+   }
+ 
+   virtual GLint glRenderMode (GLenum mode)
+   {
+-    return ::glRenderMode (mode);
++    return OCTAVE_GL (glRenderMode) (mode);
+   }
+ 
+   virtual void glRotated (GLdouble angle, GLdouble x, GLdouble y, GLdouble z)
+   {
+-    ::glRotated (angle, x, y, z);
++    OCTAVE_GL (glRotated) (angle, x, y, z);
+   }
+ 
+   virtual void glScaled (GLdouble x, GLdouble y, GLdouble z)
+   {
+-    ::glScaled (x, y, z);
++    OCTAVE_GL (glScaled) (x, y, z);
+   }
+ 
+   virtual void glScalef (GLfloat x, GLfloat y, GLfloat z)
+   {
+-    ::glScalef (x, y, z);
++    OCTAVE_GL (glScalef) (x, y, z);
+   }
+ 
+   virtual void glSelectBuffer (GLsizei size, GLuint *buffer)
+   {
+-    ::glSelectBuffer (size, buffer);
++    OCTAVE_GL (glSelectBuffer) (size, buffer);
+   }
+ 
+   virtual void glShadeModel (GLenum mode)
+   {
+-    ::glShadeModel (mode);
++    OCTAVE_GL (glShadeModel) (mode);
+   }
+ 
+   virtual void glTexCoord2d (GLdouble s, GLdouble t)
+   {
+-    ::glTexCoord2d (s, t);
++    OCTAVE_GL (glTexCoord2d) (s, t);
+   }
+ 
+   virtual void glTexImage2D (GLenum target, GLint level, GLint internalFormat,
+                              GLsizei width, GLsizei height, GLint border,
+                              GLenum format, GLenum type, const GLvoid *pixels)
+   {
+-    ::glTexImage2D (target, level, internalFormat, width, height, border,
++    OCTAVE_GL (glTexImage2D) (target, level, internalFormat, width, height, border,
+                     format, type, pixels);
+   }
+ 
+   virtual void glTexParameteri (GLenum target, GLenum pname, GLint param)
+   {
+-    ::glTexParameteri (target, pname, param);
++    OCTAVE_GL (glTexParameteri) (target, pname, param);
+   }
+ 
+   virtual void glTranslated (GLdouble x, GLdouble y, GLdouble z)
+   {
+-    ::glTranslated (x, y, z);
++    OCTAVE_GL (glTranslated) (x, y, z);
+   }
+ 
+   virtual void glTranslatef (GLfloat x, GLfloat y, GLfloat z)
+   {
+-    ::glTranslatef (x, y, z);
++    OCTAVE_GL (glTranslatef) (x, y, z);
+   }
+ 
+   virtual void glVertex2d (GLdouble x, GLdouble y)
+   {
+-    ::glVertex2d (x, y);
++    OCTAVE_GL (glVertex2d) (x, y);
+   }
+ 
+   virtual void glVertex3d (GLdouble x, GLdouble y, GLdouble z)
+   {
+-    ::glVertex3d (x, y, z);
++    OCTAVE_GL (glVertex3d) (x, y, z);
+   }
+ 
+   virtual void glVertex3dv (const GLdouble *v)
+   {
+-    ::glVertex3dv (v);
++    OCTAVE_GL (glVertex3dv) (v);
+   }
+ 
+   virtual void glViewport (GLint x, GLint y, GLsizei width, GLsizei height)
+   {
+-    ::glViewport (x, y, width, height);
++    OCTAVE_GL (glViewport) (x, y, width, height);
+   }
+ 
+ #endif
+diff --git a/libinterp/corefcn/riscos-gl.cc b/libinterp/corefcn/riscos-gl.cc
+new file mode 100644
+index 0000000..a21c019
+--- /dev/null
++++ b/libinterp/corefcn/riscos-gl.cc
+@@ -0,0 +1,255 @@
++// RISC OS: fill the OpenGL entry point table from EGL.
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include "oct-opengl.h"
++
++#if defined (HAVE_OPENGL) && defined (__riscos__)
++
++#include <EGL/egl.h>
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++riscos_gl_table riscos_gl;
++
++const char *
++riscos_gl_load ()
++{
++  static const char *missing = "";
++  if (missing && ! *missing)
++    {
++      missing = nullptr;
++      riscos_gl.glAlphaFunc = reinterpret_cast<decltype (riscos_gl.glAlphaFunc)> (eglGetProcAddress ("glAlphaFunc"));
++      if (! riscos_gl.glAlphaFunc && ! missing)
++        missing = "glAlphaFunc";
++      riscos_gl.glBegin = reinterpret_cast<decltype (riscos_gl.glBegin)> (eglGetProcAddress ("glBegin"));
++      if (! riscos_gl.glBegin && ! missing)
++        missing = "glBegin";
++      riscos_gl.glBindTexture = reinterpret_cast<decltype (riscos_gl.glBindTexture)> (eglGetProcAddress ("glBindTexture"));
++      if (! riscos_gl.glBindTexture && ! missing)
++        missing = "glBindTexture";
++      riscos_gl.glBitmap = reinterpret_cast<decltype (riscos_gl.glBitmap)> (eglGetProcAddress ("glBitmap"));
++      if (! riscos_gl.glBitmap && ! missing)
++        missing = "glBitmap";
++      riscos_gl.glBlendFunc = reinterpret_cast<decltype (riscos_gl.glBlendFunc)> (eglGetProcAddress ("glBlendFunc"));
++      if (! riscos_gl.glBlendFunc && ! missing)
++        missing = "glBlendFunc";
++      riscos_gl.glCallList = reinterpret_cast<decltype (riscos_gl.glCallList)> (eglGetProcAddress ("glCallList"));
++      if (! riscos_gl.glCallList && ! missing)
++        missing = "glCallList";
++      riscos_gl.glClear = reinterpret_cast<decltype (riscos_gl.glClear)> (eglGetProcAddress ("glClear"));
++      if (! riscos_gl.glClear && ! missing)
++        missing = "glClear";
++      riscos_gl.glClearColor = reinterpret_cast<decltype (riscos_gl.glClearColor)> (eglGetProcAddress ("glClearColor"));
++      if (! riscos_gl.glClearColor && ! missing)
++        missing = "glClearColor";
++      riscos_gl.glClipPlane = reinterpret_cast<decltype (riscos_gl.glClipPlane)> (eglGetProcAddress ("glClipPlane"));
++      if (! riscos_gl.glClipPlane && ! missing)
++        missing = "glClipPlane";
++      riscos_gl.glColor3dv = reinterpret_cast<decltype (riscos_gl.glColor3dv)> (eglGetProcAddress ("glColor3dv"));
++      if (! riscos_gl.glColor3dv && ! missing)
++        missing = "glColor3dv";
++      riscos_gl.glColor3f = reinterpret_cast<decltype (riscos_gl.glColor3f)> (eglGetProcAddress ("glColor3f"));
++      if (! riscos_gl.glColor3f && ! missing)
++        missing = "glColor3f";
++      riscos_gl.glColor3fv = reinterpret_cast<decltype (riscos_gl.glColor3fv)> (eglGetProcAddress ("glColor3fv"));
++      if (! riscos_gl.glColor3fv && ! missing)
++        missing = "glColor3fv";
++      riscos_gl.glColor4d = reinterpret_cast<decltype (riscos_gl.glColor4d)> (eglGetProcAddress ("glColor4d"));
++      if (! riscos_gl.glColor4d && ! missing)
++        missing = "glColor4d";
++      riscos_gl.glColor4f = reinterpret_cast<decltype (riscos_gl.glColor4f)> (eglGetProcAddress ("glColor4f"));
++      if (! riscos_gl.glColor4f && ! missing)
++        missing = "glColor4f";
++      riscos_gl.glColor4fv = reinterpret_cast<decltype (riscos_gl.glColor4fv)> (eglGetProcAddress ("glColor4fv"));
++      if (! riscos_gl.glColor4fv && ! missing)
++        missing = "glColor4fv";
++      riscos_gl.glDeleteLists = reinterpret_cast<decltype (riscos_gl.glDeleteLists)> (eglGetProcAddress ("glDeleteLists"));
++      if (! riscos_gl.glDeleteLists && ! missing)
++        missing = "glDeleteLists";
++      riscos_gl.glDeleteTextures = reinterpret_cast<decltype (riscos_gl.glDeleteTextures)> (eglGetProcAddress ("glDeleteTextures"));
++      if (! riscos_gl.glDeleteTextures && ! missing)
++        missing = "glDeleteTextures";
++      riscos_gl.glDepthFunc = reinterpret_cast<decltype (riscos_gl.glDepthFunc)> (eglGetProcAddress ("glDepthFunc"));
++      if (! riscos_gl.glDepthFunc && ! missing)
++        missing = "glDepthFunc";
++      riscos_gl.glDisable = reinterpret_cast<decltype (riscos_gl.glDisable)> (eglGetProcAddress ("glDisable"));
++      if (! riscos_gl.glDisable && ! missing)
++        missing = "glDisable";
++      riscos_gl.glDrawPixels = reinterpret_cast<decltype (riscos_gl.glDrawPixels)> (eglGetProcAddress ("glDrawPixels"));
++      if (! riscos_gl.glDrawPixels && ! missing)
++        missing = "glDrawPixels";
++      riscos_gl.glEdgeFlag = reinterpret_cast<decltype (riscos_gl.glEdgeFlag)> (eglGetProcAddress ("glEdgeFlag"));
++      if (! riscos_gl.glEdgeFlag && ! missing)
++        missing = "glEdgeFlag";
++      riscos_gl.glEnable = reinterpret_cast<decltype (riscos_gl.glEnable)> (eglGetProcAddress ("glEnable"));
++      if (! riscos_gl.glEnable && ! missing)
++        missing = "glEnable";
++      riscos_gl.glEnd = reinterpret_cast<decltype (riscos_gl.glEnd)> (eglGetProcAddress ("glEnd"));
++      if (! riscos_gl.glEnd && ! missing)
++        missing = "glEnd";
++      riscos_gl.glEndList = reinterpret_cast<decltype (riscos_gl.glEndList)> (eglGetProcAddress ("glEndList"));
++      if (! riscos_gl.glEndList && ! missing)
++        missing = "glEndList";
++      riscos_gl.glFinish = reinterpret_cast<decltype (riscos_gl.glFinish)> (eglGetProcAddress ("glFinish"));
++      if (! riscos_gl.glFinish && ! missing)
++        missing = "glFinish";
++      riscos_gl.glGenLists = reinterpret_cast<decltype (riscos_gl.glGenLists)> (eglGetProcAddress ("glGenLists"));
++      if (! riscos_gl.glGenLists && ! missing)
++        missing = "glGenLists";
++      riscos_gl.glGenTextures = reinterpret_cast<decltype (riscos_gl.glGenTextures)> (eglGetProcAddress ("glGenTextures"));
++      if (! riscos_gl.glGenTextures && ! missing)
++        missing = "glGenTextures";
++      riscos_gl.glGetBooleanv = reinterpret_cast<decltype (riscos_gl.glGetBooleanv)> (eglGetProcAddress ("glGetBooleanv"));
++      if (! riscos_gl.glGetBooleanv && ! missing)
++        missing = "glGetBooleanv";
++      riscos_gl.glGetDoublev = reinterpret_cast<decltype (riscos_gl.glGetDoublev)> (eglGetProcAddress ("glGetDoublev"));
++      if (! riscos_gl.glGetDoublev && ! missing)
++        missing = "glGetDoublev";
++      riscos_gl.glGetError = reinterpret_cast<decltype (riscos_gl.glGetError)> (eglGetProcAddress ("glGetError"));
++      if (! riscos_gl.glGetError && ! missing)
++        missing = "glGetError";
++      riscos_gl.glGetFloatv = reinterpret_cast<decltype (riscos_gl.glGetFloatv)> (eglGetProcAddress ("glGetFloatv"));
++      if (! riscos_gl.glGetFloatv && ! missing)
++        missing = "glGetFloatv";
++      riscos_gl.glGetIntegerv = reinterpret_cast<decltype (riscos_gl.glGetIntegerv)> (eglGetProcAddress ("glGetIntegerv"));
++      if (! riscos_gl.glGetIntegerv && ! missing)
++        missing = "glGetIntegerv";
++      riscos_gl.glGetString = reinterpret_cast<decltype (riscos_gl.glGetString)> (eglGetProcAddress ("glGetString"));
++      if (! riscos_gl.glGetString && ! missing)
++        missing = "glGetString";
++      riscos_gl.glHint = reinterpret_cast<decltype (riscos_gl.glHint)> (eglGetProcAddress ("glHint"));
++      if (! riscos_gl.glHint && ! missing)
++        missing = "glHint";
++      riscos_gl.glInitNames = reinterpret_cast<decltype (riscos_gl.glInitNames)> (eglGetProcAddress ("glInitNames"));
++      if (! riscos_gl.glInitNames && ! missing)
++        missing = "glInitNames";
++      riscos_gl.glIsEnabled = reinterpret_cast<decltype (riscos_gl.glIsEnabled)> (eglGetProcAddress ("glIsEnabled"));
++      if (! riscos_gl.glIsEnabled && ! missing)
++        missing = "glIsEnabled";
++      riscos_gl.glLightfv = reinterpret_cast<decltype (riscos_gl.glLightfv)> (eglGetProcAddress ("glLightfv"));
++      if (! riscos_gl.glLightfv && ! missing)
++        missing = "glLightfv";
++      riscos_gl.glLineStipple = reinterpret_cast<decltype (riscos_gl.glLineStipple)> (eglGetProcAddress ("glLineStipple"));
++      if (! riscos_gl.glLineStipple && ! missing)
++        missing = "glLineStipple";
++      riscos_gl.glLineWidth = reinterpret_cast<decltype (riscos_gl.glLineWidth)> (eglGetProcAddress ("glLineWidth"));
++      if (! riscos_gl.glLineWidth && ! missing)
++        missing = "glLineWidth";
++      riscos_gl.glLoadIdentity = reinterpret_cast<decltype (riscos_gl.glLoadIdentity)> (eglGetProcAddress ("glLoadIdentity"));
++      if (! riscos_gl.glLoadIdentity && ! missing)
++        missing = "glLoadIdentity";
++      riscos_gl.glMaterialf = reinterpret_cast<decltype (riscos_gl.glMaterialf)> (eglGetProcAddress ("glMaterialf"));
++      if (! riscos_gl.glMaterialf && ! missing)
++        missing = "glMaterialf";
++      riscos_gl.glMaterialfv = reinterpret_cast<decltype (riscos_gl.glMaterialfv)> (eglGetProcAddress ("glMaterialfv"));
++      if (! riscos_gl.glMaterialfv && ! missing)
++        missing = "glMaterialfv";
++      riscos_gl.glMatrixMode = reinterpret_cast<decltype (riscos_gl.glMatrixMode)> (eglGetProcAddress ("glMatrixMode"));
++      if (! riscos_gl.glMatrixMode && ! missing)
++        missing = "glMatrixMode";
++      riscos_gl.glMultMatrixd = reinterpret_cast<decltype (riscos_gl.glMultMatrixd)> (eglGetProcAddress ("glMultMatrixd"));
++      if (! riscos_gl.glMultMatrixd && ! missing)
++        missing = "glMultMatrixd";
++      riscos_gl.glNewList = reinterpret_cast<decltype (riscos_gl.glNewList)> (eglGetProcAddress ("glNewList"));
++      if (! riscos_gl.glNewList && ! missing)
++        missing = "glNewList";
++      riscos_gl.glNormal3d = reinterpret_cast<decltype (riscos_gl.glNormal3d)> (eglGetProcAddress ("glNormal3d"));
++      if (! riscos_gl.glNormal3d && ! missing)
++        missing = "glNormal3d";
++      riscos_gl.glNormal3dv = reinterpret_cast<decltype (riscos_gl.glNormal3dv)> (eglGetProcAddress ("glNormal3dv"));
++      if (! riscos_gl.glNormal3dv && ! missing)
++        missing = "glNormal3dv";
++      riscos_gl.glOrtho = reinterpret_cast<decltype (riscos_gl.glOrtho)> (eglGetProcAddress ("glOrtho"));
++      if (! riscos_gl.glOrtho && ! missing)
++        missing = "glOrtho";
++      riscos_gl.glPixelStorei = reinterpret_cast<decltype (riscos_gl.glPixelStorei)> (eglGetProcAddress ("glPixelStorei"));
++      if (! riscos_gl.glPixelStorei && ! missing)
++        missing = "glPixelStorei";
++      riscos_gl.glPixelZoom = reinterpret_cast<decltype (riscos_gl.glPixelZoom)> (eglGetProcAddress ("glPixelZoom"));
++      if (! riscos_gl.glPixelZoom && ! missing)
++        missing = "glPixelZoom";
++      riscos_gl.glPolygonMode = reinterpret_cast<decltype (riscos_gl.glPolygonMode)> (eglGetProcAddress ("glPolygonMode"));
++      if (! riscos_gl.glPolygonMode && ! missing)
++        missing = "glPolygonMode";
++      riscos_gl.glPolygonOffset = reinterpret_cast<decltype (riscos_gl.glPolygonOffset)> (eglGetProcAddress ("glPolygonOffset"));
++      if (! riscos_gl.glPolygonOffset && ! missing)
++        missing = "glPolygonOffset";
++      riscos_gl.glPopAttrib = reinterpret_cast<decltype (riscos_gl.glPopAttrib)> (eglGetProcAddress ("glPopAttrib"));
++      if (! riscos_gl.glPopAttrib && ! missing)
++        missing = "glPopAttrib";
++      riscos_gl.glPopMatrix = reinterpret_cast<decltype (riscos_gl.glPopMatrix)> (eglGetProcAddress ("glPopMatrix"));
++      if (! riscos_gl.glPopMatrix && ! missing)
++        missing = "glPopMatrix";
++      riscos_gl.glPopName = reinterpret_cast<decltype (riscos_gl.glPopName)> (eglGetProcAddress ("glPopName"));
++      if (! riscos_gl.glPopName && ! missing)
++        missing = "glPopName";
++      riscos_gl.glPushAttrib = reinterpret_cast<decltype (riscos_gl.glPushAttrib)> (eglGetProcAddress ("glPushAttrib"));
++      if (! riscos_gl.glPushAttrib && ! missing)
++        missing = "glPushAttrib";
++      riscos_gl.glPushMatrix = reinterpret_cast<decltype (riscos_gl.glPushMatrix)> (eglGetProcAddress ("glPushMatrix"));
++      if (! riscos_gl.glPushMatrix && ! missing)
++        missing = "glPushMatrix";
++      riscos_gl.glPushName = reinterpret_cast<decltype (riscos_gl.glPushName)> (eglGetProcAddress ("glPushName"));
++      if (! riscos_gl.glPushName && ! missing)
++        missing = "glPushName";
++      riscos_gl.glRasterPos3d = reinterpret_cast<decltype (riscos_gl.glRasterPos3d)> (eglGetProcAddress ("glRasterPos3d"));
++      if (! riscos_gl.glRasterPos3d && ! missing)
++        missing = "glRasterPos3d";
++      riscos_gl.glReadPixels = reinterpret_cast<decltype (riscos_gl.glReadPixels)> (eglGetProcAddress ("glReadPixels"));
++      if (! riscos_gl.glReadPixels && ! missing)
++        missing = "glReadPixels";
++      riscos_gl.glRenderMode = reinterpret_cast<decltype (riscos_gl.glRenderMode)> (eglGetProcAddress ("glRenderMode"));
++      if (! riscos_gl.glRenderMode && ! missing)
++        missing = "glRenderMode";
++      riscos_gl.glRotated = reinterpret_cast<decltype (riscos_gl.glRotated)> (eglGetProcAddress ("glRotated"));
++      if (! riscos_gl.glRotated && ! missing)
++        missing = "glRotated";
++      riscos_gl.glScaled = reinterpret_cast<decltype (riscos_gl.glScaled)> (eglGetProcAddress ("glScaled"));
++      if (! riscos_gl.glScaled && ! missing)
++        missing = "glScaled";
++      riscos_gl.glScalef = reinterpret_cast<decltype (riscos_gl.glScalef)> (eglGetProcAddress ("glScalef"));
++      if (! riscos_gl.glScalef && ! missing)
++        missing = "glScalef";
++      riscos_gl.glSelectBuffer = reinterpret_cast<decltype (riscos_gl.glSelectBuffer)> (eglGetProcAddress ("glSelectBuffer"));
++      if (! riscos_gl.glSelectBuffer && ! missing)
++        missing = "glSelectBuffer";
++      riscos_gl.glShadeModel = reinterpret_cast<decltype (riscos_gl.glShadeModel)> (eglGetProcAddress ("glShadeModel"));
++      if (! riscos_gl.glShadeModel && ! missing)
++        missing = "glShadeModel";
++      riscos_gl.glTexCoord2d = reinterpret_cast<decltype (riscos_gl.glTexCoord2d)> (eglGetProcAddress ("glTexCoord2d"));
++      if (! riscos_gl.glTexCoord2d && ! missing)
++        missing = "glTexCoord2d";
++      riscos_gl.glTexImage2D = reinterpret_cast<decltype (riscos_gl.glTexImage2D)> (eglGetProcAddress ("glTexImage2D"));
++      if (! riscos_gl.glTexImage2D && ! missing)
++        missing = "glTexImage2D";
++      riscos_gl.glTexParameteri = reinterpret_cast<decltype (riscos_gl.glTexParameteri)> (eglGetProcAddress ("glTexParameteri"));
++      if (! riscos_gl.glTexParameteri && ! missing)
++        missing = "glTexParameteri";
++      riscos_gl.glTranslated = reinterpret_cast<decltype (riscos_gl.glTranslated)> (eglGetProcAddress ("glTranslated"));
++      if (! riscos_gl.glTranslated && ! missing)
++        missing = "glTranslated";
++      riscos_gl.glTranslatef = reinterpret_cast<decltype (riscos_gl.glTranslatef)> (eglGetProcAddress ("glTranslatef"));
++      if (! riscos_gl.glTranslatef && ! missing)
++        missing = "glTranslatef";
++      riscos_gl.glVertex2d = reinterpret_cast<decltype (riscos_gl.glVertex2d)> (eglGetProcAddress ("glVertex2d"));
++      if (! riscos_gl.glVertex2d && ! missing)
++        missing = "glVertex2d";
++      riscos_gl.glVertex3d = reinterpret_cast<decltype (riscos_gl.glVertex3d)> (eglGetProcAddress ("glVertex3d"));
++      if (! riscos_gl.glVertex3d && ! missing)
++        missing = "glVertex3d";
++      riscos_gl.glVertex3dv = reinterpret_cast<decltype (riscos_gl.glVertex3dv)> (eglGetProcAddress ("glVertex3dv"));
++      if (! riscos_gl.glVertex3dv && ! missing)
++        missing = "glVertex3dv";
++      riscos_gl.glViewport = reinterpret_cast<decltype (riscos_gl.glViewport)> (eglGetProcAddress ("glViewport"));
++      if (! riscos_gl.glViewport && ! missing)
++        missing = "glViewport";
++    }
++  return missing;
++}
++
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/libinterp/corefcn/riscos-gl.h b/libinterp/corefcn/riscos-gl.h
+new file mode 100644
+index 0000000..3c29949
+--- /dev/null
++++ b/libinterp/corefcn/riscos-gl.h
+@@ -0,0 +1,106 @@
++// RISC OS: OpenGL entry points obtained from EGL (eglGetProcAddress), so
++// Octave talks to EGL and the GL API only.  RISC3D decides whether the GPU
++// or software draws.  Generated from the functions oct-opengl.h calls.
++
++#if ! defined (octave_riscos_gl_h)
++#define octave_riscos_gl_h 1
++
++#include "octave-config.h"
++
++#if defined (HAVE_OPENGL) && defined (__riscos__)
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++struct riscos_gl_table
++{
++  decltype (&::glAlphaFunc) glAlphaFunc;
++  decltype (&::glBegin) glBegin;
++  decltype (&::glBindTexture) glBindTexture;
++  decltype (&::glBitmap) glBitmap;
++  decltype (&::glBlendFunc) glBlendFunc;
++  decltype (&::glCallList) glCallList;
++  decltype (&::glClear) glClear;
++  decltype (&::glClearColor) glClearColor;
++  decltype (&::glClipPlane) glClipPlane;
++  decltype (&::glColor3dv) glColor3dv;
++  decltype (&::glColor3f) glColor3f;
++  decltype (&::glColor3fv) glColor3fv;
++  decltype (&::glColor4d) glColor4d;
++  decltype (&::glColor4f) glColor4f;
++  decltype (&::glColor4fv) glColor4fv;
++  decltype (&::glDeleteLists) glDeleteLists;
++  decltype (&::glDeleteTextures) glDeleteTextures;
++  decltype (&::glDepthFunc) glDepthFunc;
++  decltype (&::glDisable) glDisable;
++  decltype (&::glDrawPixels) glDrawPixels;
++  decltype (&::glEdgeFlag) glEdgeFlag;
++  decltype (&::glEnable) glEnable;
++  decltype (&::glEnd) glEnd;
++  decltype (&::glEndList) glEndList;
++  decltype (&::glFinish) glFinish;
++  decltype (&::glGenLists) glGenLists;
++  decltype (&::glGenTextures) glGenTextures;
++  decltype (&::glGetBooleanv) glGetBooleanv;
++  decltype (&::glGetDoublev) glGetDoublev;
++  decltype (&::glGetError) glGetError;
++  decltype (&::glGetFloatv) glGetFloatv;
++  decltype (&::glGetIntegerv) glGetIntegerv;
++  decltype (&::glGetString) glGetString;
++  decltype (&::glHint) glHint;
++  decltype (&::glInitNames) glInitNames;
++  decltype (&::glIsEnabled) glIsEnabled;
++  decltype (&::glLightfv) glLightfv;
++  decltype (&::glLineStipple) glLineStipple;
++  decltype (&::glLineWidth) glLineWidth;
++  decltype (&::glLoadIdentity) glLoadIdentity;
++  decltype (&::glMaterialf) glMaterialf;
++  decltype (&::glMaterialfv) glMaterialfv;
++  decltype (&::glMatrixMode) glMatrixMode;
++  decltype (&::glMultMatrixd) glMultMatrixd;
++  decltype (&::glNewList) glNewList;
++  decltype (&::glNormal3d) glNormal3d;
++  decltype (&::glNormal3dv) glNormal3dv;
++  decltype (&::glOrtho) glOrtho;
++  decltype (&::glPixelStorei) glPixelStorei;
++  decltype (&::glPixelZoom) glPixelZoom;
++  decltype (&::glPolygonMode) glPolygonMode;
++  decltype (&::glPolygonOffset) glPolygonOffset;
++  decltype (&::glPopAttrib) glPopAttrib;
++  decltype (&::glPopMatrix) glPopMatrix;
++  decltype (&::glPopName) glPopName;
++  decltype (&::glPushAttrib) glPushAttrib;
++  decltype (&::glPushMatrix) glPushMatrix;
++  decltype (&::glPushName) glPushName;
++  decltype (&::glRasterPos3d) glRasterPos3d;
++  decltype (&::glReadPixels) glReadPixels;
++  decltype (&::glRenderMode) glRenderMode;
++  decltype (&::glRotated) glRotated;
++  decltype (&::glScaled) glScaled;
++  decltype (&::glScalef) glScalef;
++  decltype (&::glSelectBuffer) glSelectBuffer;
++  decltype (&::glShadeModel) glShadeModel;
++  decltype (&::glTexCoord2d) glTexCoord2d;
++  decltype (&::glTexImage2D) glTexImage2D;
++  decltype (&::glTexParameteri) glTexParameteri;
++  decltype (&::glTranslated) glTranslated;
++  decltype (&::glTranslatef) glTranslatef;
++  decltype (&::glVertex2d) glVertex2d;
++  decltype (&::glVertex3d) glVertex3d;
++  decltype (&::glVertex3dv) glVertex3dv;
++  decltype (&::glViewport) glViewport;
++};
++
++extern OCTINTERP_API riscos_gl_table riscos_gl;
++
++// Fill the table from eglGetProcAddress.  Call with an EGL display
++// initialized.  Returns the name of the first missing function, or
++// nullptr when all were found.
++extern OCTINTERP_API const char * riscos_gl_load ();
++
++OCTAVE_END_NAMESPACE(octave)
++
++#  define OCTAVE_GL(f) (octave::riscos_gl.f)
++
++#endif
++
++#endif
+diff --git a/libinterp/corefcn/riscos-image.cc b/libinterp/corefcn/riscos-image.cc
+new file mode 100644
+index 0000000..21a7416
+--- /dev/null
++++ b/libinterp/corefcn/riscos-image.cc
+@@ -0,0 +1,359 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++// RISC OS image files without GraphicsMagick: PNG through libpng (read,
++// write, info) and RISC OS sprites (write).  imformats lists them on
++// RISC OS; images are uint8, H x W (grey) or H x W x 3 (RGB), with an
++// optional H x W alpha.
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include <csetjmp>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "defun.h"
++#include "error.h"
++#include "errwarn.h"
++#include "ov.h"
++#include "ovl.h"
++#include "oct-map.h"
++#include "uint8NDArray.h"
++
++#if defined (__riscos__)
++#  include <png.h>
++#  include <kernel.h>
++#  include <swis.h>
++#  include <unixlib/local.h>
++#endif
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++#if defined (__riscos__)
++
++class file_closer
++{
++public:
++  file_closer (FILE *f) : m_f (f) { }
++  ~file_closer () { if (m_f) std::fclose (m_f); }
++private:
++  FILE *m_f;
++};
++
++// libpng's C code has no unwind tables, so its errors come back through
++// setjmp/png_longjmp, and Octave's error is raised from our own frame.
++static char png_message[200];
++
++static void
++png_error_fn (png_structp png, png_const_charp msg)
++{
++  std::snprintf (png_message, sizeof (png_message), "%s", msg);
++  png_longjmp (png, 1);
++}
++
++static void
++png_warning_fn (png_structp, png_const_charp)
++{ }
++
++static void
++set_filetype (const std::string& name, int type)
++{
++  char buf[1024];
++  if (__riscosify_std (name.c_str (), 0, buf, sizeof (buf), nullptr))
++    _swix (OS_File, _INR (0, 2), 18, buf, type);
++}
++
++#endif
++
++DEFUN (__riscos_png_write__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {} __riscos_png_write__ (@var{img}, @var{alpha}, @var{filename})
++Undocumented internal function.  Write uint8 @var{img} (HxW or HxWx3) with
++optional uint8 @var{alpha} (HxW, or empty) as a PNG file.
++@end deftypefn */)
++{
++  if (args.length () != 3)
++    print_usage ();
++
++#if defined (__riscos__)
++  uint8NDArray img = args(0).xuint8_array_value ("__riscos_png_write__: IMG must be uint8");
++  uint8NDArray alpha;
++  if (! args(1).isempty ())
++    alpha = args(1).xuint8_array_value ("__riscos_png_write__: ALPHA must be uint8");
++  std::string name = args(2).xstring_value ("__riscos_png_write__: FILENAME must be a string");
++
++  dim_vector dv = img.dims ();
++  int h = dv(0), w = dv(1);
++  int c = (dv.ndims () > 2 ? dv(2) : 1);
++  if (dv.ndims () > 3 || (c != 1 && c != 3) || h < 1 || w < 1)
++    error ("__riscos_png_write__: IMG must be HxW or HxWx3");
++  bool have_alpha = ! alpha.isempty ();
++  if (have_alpha && (alpha.dims ()(0) != h || alpha.dims ()(1) != w))
++    error ("__riscos_png_write__: ALPHA must be the size of IMG");
++
++  int chans = c + (have_alpha ? 1 : 0);
++  std::vector<png_byte> row (static_cast<std::size_t> (w) * chans);
++
++  {
++  FILE *f = std::fopen (name.c_str (), "wb");
++  if (! f)
++    error ("imwrite: can't write %s", name.c_str ());
++  file_closer fc (f);
++
++  png_structp png = png_create_write_struct (PNG_LIBPNG_VER_STRING, nullptr,
++                                             png_error_fn, png_warning_fn);
++  png_infop info = png_create_info_struct (png);
++  const octave_uint8 *p = img.data ();
++  const octave_uint8 *a = have_alpha ? alpha.data () : nullptr;
++
++  if (setjmp (png_jmpbuf (png)))
++    {
++      png_destroy_write_struct (&png, &info);
++      error ("imwrite: PNG: %s", png_message);
++    }
++
++  png_init_io (png, f);
++  int ctype = (c == 3 ? (have_alpha ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB)
++               : (have_alpha ? PNG_COLOR_TYPE_GRAY_ALPHA : PNG_COLOR_TYPE_GRAY));
++  png_set_IHDR (png, info, w, h, 8, ctype, PNG_INTERLACE_NONE,
++                PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
++  png_write_info (png, info);
++
++  for (int y = 0; y < h; y++)
++    {
++      png_byte *r = row.data ();
++      for (int x = 0; x < w; x++)
++        {
++          // Octave arrays are column-major: (y, x, k) at y + h*x + h*w*k
++          std::size_t o = y + static_cast<std::size_t> (h) * x;
++          for (int k = 0; k < c; k++)
++            *r++ = p[o + static_cast<std::size_t> (h) * w * k].value ();
++          if (have_alpha)
++            *r++ = a[o].value ();
++        }
++      png_write_row (png, row.data ());
++    }
++  png_write_end (png, info);
++  png_destroy_write_struct (&png, &info);
++  }  // closed here; FileCore sets the type of a closed file
++  set_filetype (name, 0xb60);
++
++  return ovl ();
++#else
++  err_disabled_feature ("__riscos_png_write__", "RISC OS");
++#endif
++}
++
++DEFUN (__riscos_png_read__, args, nargout,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {[@var{img}, @var{alpha}] =} __riscos_png_read__ (@var{filename})
++Undocumented internal function.  Read a PNG file as uint8 (any PNG: palette,
++16-bit and grey with alpha are converted).
++@end deftypefn */)
++{
++  if (args.length () != 1)
++    print_usage ();
++
++#if defined (__riscos__)
++  std::string name = args(0).xstring_value ("__riscos_png_read__: FILENAME must be a string");
++
++  FILE *f = std::fopen (name.c_str (), "rb");
++  if (! f)
++    error ("imread: can't open %s", name.c_str ());
++  file_closer fc (f);
++
++  png_structp png = png_create_read_struct (PNG_LIBPNG_VER_STRING, nullptr,
++                                            png_error_fn, png_warning_fn);
++  png_infop info = png_create_info_struct (png);
++  std::vector<png_byte> buf;
++  std::vector<png_bytep> rows;
++
++  if (setjmp (png_jmpbuf (png)))
++    {
++      png_destroy_read_struct (&png, &info, nullptr);
++      error ("imread: PNG: %s", png_message);
++    }
++
++  png_init_io (png, f);
++  png_read_info (png, info);
++
++  png_set_expand (png);          // palette -> RGB, grey < 8 bits -> 8
++  png_set_strip_16 (png);
++  png_read_update_info (png, info);
++
++  int w = png_get_image_width (png, info);
++  int h = png_get_image_height (png, info);
++  int chans = png_get_channels (png, info);  // 1 grey, 2 grey+A, 3 RGB, 4 RGBA
++  int c = (chans >= 3 ? 3 : 1);
++  bool have_alpha = (chans == 2 || chans == 4);
++
++  buf.resize (static_cast<std::size_t> (w) * h * chans);
++  rows.resize (h);
++  for (int y = 0; y < h; y++)
++    rows[y] = buf.data () + static_cast<std::size_t> (y) * w * chans;
++  png_read_image (png, rows.data ());
++  png_read_end (png, nullptr);
++  png_destroy_read_struct (&png, &info, nullptr);
++
++  uint8NDArray img (c == 3 ? dim_vector (h, w, 3) : dim_vector (h, w));
++  uint8NDArray alpha;
++  if (have_alpha)
++    alpha = uint8NDArray (dim_vector (h, w));
++  octave_uint8 *p = img.rwdata ();
++  for (int y = 0; y < h; y++)
++    for (int x = 0; x < w; x++)
++      {
++        const png_byte *s = rows[y] + static_cast<std::size_t> (x) * chans;
++        std::size_t o = y + static_cast<std::size_t> (h) * x;
++        for (int k = 0; k < c; k++)
++          p[o + static_cast<std::size_t> (h) * w * k] = s[k];
++        if (have_alpha)
++          alpha.rwdata ()[o] = s[chans - 1];
++      }
++
++  octave_value_list retval (nargout > 1 ? 2 : 1);
++  retval(0) = img;
++  if (nargout > 1)
++    retval(1) = alpha;
++  return retval;
++#else
++  octave_unused_parameter (nargout);
++  err_disabled_feature ("__riscos_png_read__", "RISC OS");
++#endif
++}
++
++DEFUN (__riscos_png_info__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {[@var{w}, @var{h}, @var{depth}, @var{colortype}] =} __riscos_png_info__ (@var{filename})
++Undocumented internal function.  Size and kind of a PNG file.
++@end deftypefn */)
++{
++  if (args.length () != 1)
++    print_usage ();
++
++#if defined (__riscos__)
++  std::string name = args(0).xstring_value ("__riscos_png_info__: FILENAME must be a string");
++
++  FILE *f = std::fopen (name.c_str (), "rb");
++  if (! f)
++    error ("imfinfo: can't open %s", name.c_str ());
++  file_closer fc (f);
++
++  png_structp png = png_create_read_struct (PNG_LIBPNG_VER_STRING, nullptr,
++                                            png_error_fn, png_warning_fn);
++  png_infop info = png_create_info_struct (png);
++  if (setjmp (png_jmpbuf (png)))
++    {
++      png_destroy_read_struct (&png, &info, nullptr);
++      error ("imfinfo: PNG: %s", png_message);
++    }
++  png_init_io (png, f);
++  png_read_info (png, info);
++
++  int ct = png_get_color_type (png, info);
++  double w = png_get_image_width (png, info);
++  double h = png_get_image_height (png, info);
++  double depth = png_get_bit_depth (png, info) * png_get_channels (png, info);
++  png_destroy_read_struct (&png, &info, nullptr);
++
++  std::string kind = (ct == PNG_COLOR_TYPE_PALETTE ? "indexed"
++                      : (ct & PNG_COLOR_MASK_COLOR) ? "truecolor" : "grayscale");
++  return ovl (w, h, depth, kind);
++#else
++  err_disabled_feature ("__riscos_png_info__", "RISC OS");
++#endif
++}
++
++DEFUN (__riscos_sprite_write__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {} __riscos_sprite_write__ (@var{img}, @var{filename}, @var{name})
++Undocumented internal function.  Write uint8 @var{img} (HxW or HxWx3) as a
++RISC OS sprite file (one 32 bits per pixel sprite at 90 dpi, filetype &FF9).
++@end deftypefn */)
++{
++  if (args.length () != 3)
++    print_usage ();
++
++#if defined (__riscos__)
++  uint8NDArray img = args(0).xuint8_array_value ("__riscos_sprite_write__: IMG must be uint8");
++  std::string name = args(1).xstring_value ("__riscos_sprite_write__: FILENAME must be a string");
++  std::string sname = args(2).xstring_value ("__riscos_sprite_write__: NAME must be a string");
++
++  dim_vector dv = img.dims ();
++  int h = dv(0), w = dv(1);
++  int c = (dv.ndims () > 2 ? dv(2) : 1);
++  if (dv.ndims () > 3 || (c != 1 && c != 3) || h < 1 || w < 1)
++    error ("__riscos_sprite_write__: IMG must be HxW or HxWx3");
++
++  // Sprite file = sprite area without its first word: count, first, free;
++  // then the sprite: next, name[12], width-1 (words), height-1, first bit,
++  // last bit, image, mask (= image: none), mode word.
++  const std::size_t img_bytes = static_cast<std::size_t> (w) * h * 4;
++  const std::uint32_t sprite_size = 44 + img_bytes;
++  std::uint32_t mode = (6u << 27) | (90u << 14) | (90u << 1) | 1u;  // 32bpp, 90x90 dpi
++
++  std::vector<std::uint32_t> hdr = { 1, 16, 16 + sprite_size, sprite_size };
++  char nm[12] = { 0 };
++  std::strncpy (nm, sname.c_str (), 12);
++  std::vector<std::uint32_t> hdr2 = { static_cast<std::uint32_t> (w - 1),
++                                      static_cast<std::uint32_t> (h - 1),
++                                      0, 31, 44, 44, mode };
++
++  {
++  FILE *f = std::fopen (name.c_str (), "wb");
++  if (! f)
++    error ("imwrite: can't write %s", name.c_str ());
++  file_closer fc (f);
++  std::fwrite (hdr.data (), 4, hdr.size (), f);
++  std::fwrite (nm, 1, 12, f);
++  std::fwrite (hdr2.data (), 4, hdr2.size (), f);
++
++  // Rows top first; each pixel &00BBGGRR
++  const octave_uint8 *p = img.data ();
++  std::vector<std::uint32_t> row (w);
++  for (int y = 0; y < h; y++)
++    {
++      for (int x = 0; x < w; x++)
++        {
++          std::size_t o = y + static_cast<std::size_t> (h) * x;
++          std::uint32_t r = p[o].value ();
++          std::uint32_t g = (c == 3 ? p[o + static_cast<std::size_t> (h) * w].value () : r);
++          std::uint32_t b = (c == 3 ? p[o + 2 * static_cast<std::size_t> (h) * w].value () : r);
++          row[x] = r | (g << 8) | (b << 16);
++        }
++      std::fwrite (row.data (), 4, w, f);
++    }
++  }  // closed here; FileCore sets the type of a closed file
++  set_filetype (name, 0xff9);
++
++  return ovl ();
++#else
++  err_disabled_feature ("__riscos_sprite_write__", "RISC OS");
++#endif
++}
++
++OCTAVE_END_NAMESPACE(octave)
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+new file mode 100644
+index 0000000..dfd4069
+--- /dev/null
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -0,0 +1,288 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++// The "riscos" graphics toolkit.  Figures are drawn by Octave's own
++// opengl_renderer into an off-screen EGL surface (a pbuffer).  Octave
++// talks to EGL and the GL API only: the GL entry points come from
++// eglGetProcAddress (riscos-gl.h), and RISC3D decides whether the GPU or
++// software draws.  Step 1: getframe and raster print.  Figure windows on
++// the desktop come later (they need Octave to be a Wimp task).
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include <string>
++
++#include "defun.h"
++#include "error.h"
++#include "errwarn.h"
++#include "gl-render.h"
++#include "graphics.h"
++#include "graphics-toolkit.h"
++#include "gtk-manager.h"
++#include "interpreter.h"
++#include "oct-opengl.h"
++#include "ov.h"
++#include "ovl.h"
++
++#if defined (HAVE_OPENGL) && defined (__riscos__)
++
++#include <EGL/egl.h>
++#include <kernel.h>
++#include <swis.h>
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++// One EGL display and context for the whole program, and one pbuffer that
++// is made again when a figure of another size is drawn.
++
++class riscos_egl
++{
++public:
++
++  static riscos_egl& instance ()
++  {
++    static riscos_egl s;
++    return s;
++  }
++
++  // Make a WxH surface current.  Errors (with EGL's code) if it can't.
++  void make_current (int w, int h)
++  {
++    start ();
++
++    if (m_surface == EGL_NO_SURFACE || w != m_w || h != m_h)
++      {
++        if (m_surface != EGL_NO_SURFACE)
++          {
++            eglMakeCurrent (m_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE,
++                            EGL_NO_CONTEXT);
++            eglDestroySurface (m_dpy, m_surface);
++            m_surface = EGL_NO_SURFACE;
++          }
++
++        const EGLint attr[] = { EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE };
++        m_surface = eglCreatePbufferSurface (m_dpy, m_config, attr);
++        if (m_surface == EGL_NO_SURFACE)
++          error ("riscos toolkit: can't make a %dx%d EGL surface "
++                 "(EGL error 0x%x)", w, h, eglGetError ());
++        m_w = w;
++        m_h = h;
++      }
++
++    if (! eglMakeCurrent (m_dpy, m_surface, m_surface, m_context))
++      error ("riscos toolkit: eglMakeCurrent failed (EGL error 0x%x)",
++             eglGetError ());
++
++    if (! m_loaded)
++      {
++        const char *missing = riscos_gl_load ();
++        if (missing)
++          error ("riscos toolkit: EGL has no %s", missing);
++        m_loaded = true;
++      }
++  }
++
++  std::string description ()
++  {
++    start ();
++    const char *v = eglQueryString (m_dpy, EGL_VERSION);
++    return v ? v : "";
++  }
++
++private:
++
++  riscos_egl () = default;
++
++  void start ()
++  {
++    if (m_context != EGL_NO_CONTEXT)
++      return;
++
++    m_dpy = eglGetDisplay (EGL_DEFAULT_DISPLAY);
++    if (m_dpy == EGL_NO_DISPLAY || ! eglInitialize (m_dpy, nullptr, nullptr))
++      error ("riscos toolkit: EGL won't start (EGL error 0x%x)",
++             eglGetError ());
++
++    // Desktop OpenGL: Octave's renderer is GL 2.1 with the fixed pipeline.
++    if (! eglBindAPI (EGL_OPENGL_API))
++      error ("riscos toolkit: EGL has no OpenGL (EGL error 0x%x)",
++             eglGetError ());
++
++    const EGLint want[] =
++      {
++        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
++        EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
++        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
++        EGL_ALPHA_SIZE, 8,
++        EGL_DEPTH_SIZE, 24,
++        EGL_NONE
++      };
++    EGLint n = 0;
++    if (! eglChooseConfig (m_dpy, want, &m_config, 1, &n) || n < 1)
++      error ("riscos toolkit: no EGL config for OpenGL with a depth buffer");
++
++    m_context = eglCreateContext (m_dpy, m_config, EGL_NO_CONTEXT, nullptr);
++    if (m_context == EGL_NO_CONTEXT)
++      error ("riscos toolkit: can't make an OpenGL context (EGL error 0x%x)",
++             eglGetError ());
++  }
++
++  EGLDisplay m_dpy = EGL_NO_DISPLAY;
++  EGLConfig m_config = nullptr;
++  EGLContext m_context = EGL_NO_CONTEXT;
++  EGLSurface m_surface = EGL_NO_SURFACE;
++  int m_w = 0;
++  int m_h = 0;
++  bool m_loaded = false;
++};
++
++class riscos_graphics_toolkit : public base_graphics_toolkit
++{
++public:
++
++  riscos_graphics_toolkit ()
++    : base_graphics_toolkit ("riscos")
++  { }
++
++  ~riscos_graphics_toolkit () = default;
++
++  bool is_valid () const { return true; }
++
++  // No desktop windows yet: figures exist and are drawn when asked for
++  // (getframe, print).
++  bool initialize (const graphics_object&) { return true; }
++
++  void redraw_figure (const graphics_object&) const { }
++
++  void show_figure (const graphics_object&) const { }
++
++  void update (const graphics_object&, int) { }
++
++  void finalize (const graphics_object&) { }
++
++  void print_figure (const graphics_object&, const std::string& term,
++                     const std::string&, const std::string&) const
++  {
++    error ("print: %s output needs gl2ps, not yet in this build; "
++           "use a raster format such as -dpng", term.c_str ());
++  }
++
++  uint8NDArray get_pixels (const graphics_object& go) const
++  {
++    graphics_object fig = go.get_ancestor ("figure");
++    if (! fig)
++      error ("riscos toolkit: no figure to draw");
++
++    figure::properties& fp
++      = dynamic_cast<figure::properties&> (fig.get_properties ());
++
++    Matrix bb = fp.get_boundingbox (true);
++    int w = static_cast<int> (bb(2) + 0.5);
++    int h = static_cast<int> (bb(3) + 0.5);
++    if (w < 1 || h < 1)
++      error ("riscos toolkit: the figure has no size");
++
++    riscos_egl::instance ().make_current (w, h);
++
++    opengl_functions glfcns;
++    opengl_renderer r (glfcns);
++    r.set_viewport (w, h);
++    r.draw (fig);
++    r.finish ();
++
++    return r.get_pixels (w, h);
++  }
++
++  Matrix get_canvas_size (const graphics_handle&) const
++  {
++    // Not used without windows; the figure's own size is drawn.
++    return Matrix (1, 2, 0.0);
++  }
++
++  // RISC OS desktop: 90 dots per inch (2 OS units per pixel at 180 per
++  // inch in the usual modes).
++  double get_screen_resolution () const { return 90.0; }
++
++  Matrix get_screen_size () const
++  {
++    Matrix sz (1, 2, 0.0);
++    int xmax = 1919, ymax = 1079;
++    // OS_ReadModeVariable -1 (current mode), 11 = XWindLimit, 12 = YWindLimit
++    _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 11, &xmax);
++    _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 12, &ymax);
++    sz(0) = xmax + 1;
++    sz(1) = ymax + 1;
++    return sz;
++  }
++
++  void close () { }
++};
++
++static bool toolkit_loaded = false;
++
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
++
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++DEFMETHOD (__init_riscos__, interp, , ,
++           doc: /* -*- texinfo -*-
++@deftypefn {} {} __init_riscos__ ()
++Undocumented internal function.  Start the RISC OS graphics toolkit, which
++draws figures with OpenGL through EGL (RISC3D).
++@end deftypefn */)
++{
++#if defined (HAVE_OPENGL) && defined (__riscos__)
++  if (! octave::toolkit_loaded)
++    {
++      interp.mlock ();
++      octave::gtk_manager& gtk_mgr = interp.get_gtk_manager ();
++      octave::graphics_toolkit tk (new octave::riscos_graphics_toolkit ());
++      gtk_mgr.load_toolkit (tk);
++      octave::toolkit_loaded = true;
++    }
++  return ovl ();
++#else
++  octave_unused_parameter (interp);
++  err_disabled_feature ("__init_riscos__", "OpenGL on RISC OS");
++#endif
++}
++
++DEFUN (__riscos_egl_info__, , ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {@var{str} =} __riscos_egl_info__ ()
++Undocumented internal function.  EGL's version string, which says whether
++RISC3D draws.
++@end deftypefn */)
++{
++#if defined (HAVE_OPENGL) && defined (__riscos__)
++  return ovl (octave::riscos_egl::instance ().description ());
++#else
++  err_disabled_feature ("__riscos_egl_info__", "OpenGL on RISC OS");
++#endif
++}
++
++OCTAVE_END_NAMESPACE(octave)
+diff --git a/scripts/image/imformats.m b/scripts/image/imformats.m
+index 9c27b89..4f750d0 100644
+--- a/scripts/image/imformats.m
++++ b/scripts/image/imformats.m
+@@ -183,6 +183,28 @@ function rformats = default_formats ()
+     return;
+   endif
+ 
++  ## RISC OS without GraphicsMagick: PNG through libpng and RISC OS sprites.
++  if (! __have_feature__ ("MAGICK") && exist ("__riscos_png_write__") == 5)
++    formats(1) = struct ("coder", "PNG", "ext", {{"png"}},
++                         "isa", @is_png,
++                         "info", @__riscos_imfinfo__,
++                         "read", @__riscos_imread__,
++                         "write", @__riscos_imwrite__,
++                         "alpha", true,
++                         "description", "Portable Network Graphics",
++                         "multipage", false);
++    formats(2) = struct ("coder", "SPRITE", "ext", {{"spr", "ff9"}},
++                         "isa", @(x) false,
++                         "info", @(x) error ("imfinfo: can't read sprites yet"),
++                         "read", @(x) error ("imread: can't read sprites yet"),
++                         "write", @__riscos_imwrite__,
++                         "alpha", false,
++                         "description", "RISC OS sprite (32 bits per pixel)",
++                         "multipage", false);
++    rformats = formats;
++    return;
++  endif
++
+   ##      Building the formats info
+   ##
+   ## As mentioned above we start with a whitelist of coders.  Since the
+@@ -284,6 +306,18 @@ function match = find_ext_idx (formats, ext)
+ 
+ endfunction
+ 
++function bool = is_png (filename)
++
++  bool = false;
++  fid = fopen (filename, "rb");
++  if (fid >= 0)
++    sig = fread (fid, 8, "uint8=>uint8")';
++    fclose (fid);
++    bool = isequal (sig, uint8 ([137 80 78 71 13 10 26 10]));
++  endif
++
++endfunction
++
+ function bool = isa_magick (coder, filename)
+ 
+   bool = false;
+diff --git a/scripts/image/module.mk b/scripts/image/module.mk
+index 5cf4289..5bc7c0a 100644
+--- a/scripts/image/module.mk
++++ b/scripts/image/module.mk
+@@ -6,6 +6,9 @@ FCN_FILE_DIRS += \
+   %reldir%/private/__imfinfo__.m \
+   %reldir%/private/__imread__.m \
+   %reldir%/private/__imwrite__.m \
++  %reldir%/private/__riscos_imfinfo__.m \
++  %reldir%/private/__riscos_imread__.m \
++  %reldir%/private/__riscos_imwrite__.m \
+   %reldir%/private/colorspace_conversion_input_check.m \
+   %reldir%/private/colorspace_conversion_revert.m \
+   %reldir%/private/imageIO.m \
+diff --git a/scripts/image/private/__riscos_imfinfo__.m b/scripts/image/private/__riscos_imfinfo__.m
+new file mode 100644
+index 0000000..d753785
+--- /dev/null
++++ b/scripts/image/private/__riscos_imfinfo__.m
+@@ -0,0 +1,42 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## See the file COPYRIGHT.md in the top-level directory of this
++## distribution or <https://octave.org/copyright/>.
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {@var{info} =} __riscos_imfinfo__ (@var{filename})
++## Undocumented internal function.  imfinfo for PNG files on RISC OS without
++## GraphicsMagick.
++## @end deftypefn
++
++function info = __riscos_imfinfo__ (filename)
++
++  [w, h, depth, kind] = __riscos_png_info__ (filename);
++  d = dir (filename);
++  info = struct ("Filename", make_absolute_filename (filename),
++                 "FileModDate", d.date, "FileSize", d.bytes,
++                 "Format", "PNG", "FormatVersion", "",
++                 "Width", w, "Height", h, "BitDepth", depth,
++                 "ColorType", kind);
++
++endfunction
+diff --git a/scripts/image/private/__riscos_imread__.m b/scripts/image/private/__riscos_imread__.m
+new file mode 100644
+index 0000000..a1b5996
+--- /dev/null
++++ b/scripts/image/private/__riscos_imread__.m
+@@ -0,0 +1,37 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## See the file COPYRIGHT.md in the top-level directory of this
++## distribution or <https://octave.org/copyright/>.
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {[@var{img}, @var{map}, @var{alpha}] =} __riscos_imread__ (@var{filename}, @dots{})
++## Undocumented internal function.  imread for PNG files on RISC OS without
++## GraphicsMagick.
++## @end deftypefn
++
++function [img, map, alpha] = __riscos_imread__ (filename, varargin)
++
++  [img, alpha] = __riscos_png_read__ (filename);
++  map = [];
++
++endfunction
+diff --git a/scripts/image/private/__riscos_imwrite__.m b/scripts/image/private/__riscos_imwrite__.m
+new file mode 100644
+index 0000000..df6ca22
+--- /dev/null
++++ b/scripts/image/private/__riscos_imwrite__.m
+@@ -0,0 +1,80 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## See the file COPYRIGHT.md in the top-level directory of this
++## distribution or <https://octave.org/copyright/>.
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {} __riscos_imwrite__ (@var{img}, @dots{})
++## Undocumented internal function.  imwrite for RISC OS without
++## GraphicsMagick: PNG (libpng) and RISC OS sprites.  Takes imwrite's
++## arguments; of the options only "Alpha" is used.
++## @end deftypefn
++
++function __riscos_imwrite__ (img, varargin)
++
++  [filename, ext, cmap, options] = imwrite_filename (varargin{:});
++
++  alpha = [];
++  for i = 1:2:numel (options) - 1
++    if (strcmpi (options{i}, "alpha"))
++      alpha = to_uint8 (options{i+1});
++    endif
++  endfor
++
++  if (! isempty (cmap))
++    img = ind2rgb (img, cmap);
++  endif
++  img = to_uint8 (img);
++  if (ndims (img) > 3 || ! any (size (img, 3) == [1 3]))
++    error ("imwrite: an image must be HxW (grey) or HxWx3 (RGB)");
++  endif
++
++  switch (lower (ext))
++    case "png"
++      __riscos_png_write__ (img, alpha, filename);
++    case {"spr", "sprite", "ff9"}
++      [~, name] = fileparts (filename);
++      __riscos_sprite_write__ (img, filename, lower (name(1:min (end, 12))));
++    otherwise
++      error ("imwrite: can't write %s files on RISC OS yet (PNG and sprites only)", ext);
++  endswitch
++
++endfunction
++
++function u = to_uint8 (x)
++
++  if (isa (x, "uint8"))
++    u = x;
++  elseif (islogical (x))
++    u = uint8 (x) * 255;
++  elseif (isfloat (x))
++    u = uint8 (round (255 * max (min (x, 1), 0)));
++  elseif (isa (x, "uint16"))
++    u = uint8 (bitshift (x, -8));
++  elseif (isa (x, "int16"))
++    u = uint8 (bitshift (int32 (x) + 32768, -8));
++  else
++    u = uint8 (x);
++  endif
++
++endfunction
+diff --git a/scripts/plot/util/graphics_toolkit.m b/scripts/plot/util/graphics_toolkit.m
+index 01875af..e5ea214 100644
+--- a/scripts/plot/util/graphics_toolkit.m
++++ b/scripts/plot/util/graphics_toolkit.m
+@@ -43,6 +43,9 @@
+ ## @seealso{available_graphics_toolkits}
+ ## @end deftypefn
+ 
++## RISC OS: figures drawn with OpenGL through EGL (libinterp/corefcn/riscos-toolkit.cc).
++## PKG_ADD: if (exist ("__init_riscos__") == 5 && __have_feature__ ("OPENGL")) register_graphics_toolkit ("riscos"); endif
++
+ function tkit = graphics_toolkit (name, hlist = [])
+ 
+   if (nargout > 0 || nargin == 0)
+-- 
+2.43.0
+

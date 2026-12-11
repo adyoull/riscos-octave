@@ -1,0 +1,85 @@
+From a4b3da9a526b2c751f3653f00586e293276847c1 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:42:38 +0200
+Subject: [PATCH 18/44] ls, ls_command: on RISC OS list with readdir;
+ ls_command is *Cat
+---
+ scripts/miscellaneous/ls.m         | 39 ++++++++++++++++++++++++++++++
+ scripts/miscellaneous/ls_command.m |  4 +++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/scripts/miscellaneous/ls.m b/scripts/miscellaneous/ls.m
+index f161a7d..2bc8a18 100644
+--- a/scripts/miscellaneous/ls.m
++++ b/scripts/miscellaneous/ls.m
+@@ -66,6 +66,18 @@ function list = ls (varargin)
+ 
+   ls_cmd = ls_command ();
+ 
++  if (strcmp (ls_cmd, "Cat") && any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++    ## RISC OS port: no "ls", and *Cat takes RISC OS paths, not Unix ones;
++    ## list with Octave's own functions.  Options ("-l", ...) are ignored.
++    names = riscos_ls (varargin(! strncmp (varargin, "-", 1)));
++    if (nargout > 0)
++      list = char (names);
++    elseif (! isempty (names))
++      puts (list_in_columns (names));
++    endif
++    return;
++  endif
++
+   if (nargin > 0)
+     args = tilde_expand (varargin);
+ 
+@@ -128,6 +140,33 @@ function list = ls (varargin)
+ 
+ endfunction
+ 
++function names = riscos_ls (args)
++
++  if (isempty (args))
++    args = {"."};
++  endif
++  names = {};
++  for i = 1:numel (args)
++    f = glob (tilde_expand (args{i}));
++    if (isempty (f))
++      error ("ls: %s: No such file or directory", args{i});
++    endif
++    for j = 1:numel (f)
++      if (isfolder (f{j}))
++        lst = readdir (f{j});
++        lst = lst(! strncmp (lst, ".", 1));
++        if (numel (args) > 1 || numel (f) > 1)
++          lst = strcat (f{j}, filesep (), lst);
++        endif
++        names = [names; lst(:)];
++      else
++        names{end+1, 1} = f{j};
++      endif
++    endfor
++  endfor
++
++endfunction
++
+ 
+ %!test
+ %! list = ls ();
+diff --git a/scripts/miscellaneous/ls_command.m b/scripts/miscellaneous/ls_command.m
+index 5b38d00..e99d44f 100644
+--- a/scripts/miscellaneous/ls_command.m
++++ b/scripts/miscellaneous/ls_command.m
+@@ -39,6 +39,10 @@ function old_val = ls_command (new_val)
+     if (ispc () && ! isunix ()
+         && system ("where ls", true))
+       __ls_command__ = "dir /D";
++    elseif (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++      ## RISC OS port: there is no "ls"; *Cat lists the current directory,
++      ## and ls () itself lists with readdir (see ls.m).
++      __ls_command__ = "Cat";
+     else
+       __ls_command__ = "ls -C";
+     endif
+-- 
+2.43.0
+

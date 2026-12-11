@@ -1,0 +1,44 @@
+From c4c759611f9dc7926d583658e2825d320a7205c6 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 10:18:11 +0200
+Subject: [PATCH 24/44] get_dirlist: on RISC OS add the . and .. entries
+ UnixLib's readdir leaves out (pkg install expects them)
+---
+ liboctave/system/oct-sysdep.cc | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/liboctave/system/oct-sysdep.cc b/liboctave/system/oct-sysdep.cc
+index 88c6b83..fc54345 100644
+--- a/liboctave/system/oct-sysdep.cc
++++ b/liboctave/system/oct-sysdep.cc
+@@ -240,6 +240,27 @@ get_dirlist (const std::string& dirname, string_vector& dirlist,
+   dirlist = dir.read ();
+ 
+   dir.close ();
++
++#  if defined (__riscos__)
++  // RISC OS port: UnixLib's readdir returns no "." and ".." entries, but
++  // Octave code (pkg install, for one) expects them first, as on Unix.
++  bool have_dot = false;
++  for (octave_idx_type i = 0; i < dirlist.numel (); i++)
++    if (dirlist[i] == ".")
++      {
++        have_dot = true;
++        break;
++      }
++  if (! have_dot)
++    {
++      string_vector with_dots (dirlist.numel () + 2);
++      with_dots[0] = ".";
++      with_dots[1] = "..";
++      for (octave_idx_type i = 0; i < dirlist.numel (); i++)
++        with_dots[i+2] = dirlist[i];
++      dirlist = with_dots;
++    }
++#  endif
+ #endif
+ 
+   return true;
+-- 
+2.43.0
+

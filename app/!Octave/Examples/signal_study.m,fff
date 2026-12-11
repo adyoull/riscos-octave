@@ -1,0 +1,89 @@
+%% Signals and filters
+% An engineering example: a noisy signal, its spectrum, a low-pass filter
+% and its frequency response, and a second-order system's Bode and
+% Nyquist plots.  The signal is made up here, so the answers are known.
+% Run it with "run signal_study", or make a report with
+% "publish signal_study.m".
+
+%% A noisy signal
+% One second sampled 1000 times: a 50 Hz tone, a quieter 120 Hz tone and
+% random noise.  randn is seeded so the noise is the same every run.
+fs = 1000;
+t = (0:fs-1)' / fs;
+randn ("seed", 42);
+x = sin (2*pi*50*t) + 0.5 * sin (2*pi*120*t) + 0.8 * randn (size (t));
+figure;
+plot (t(1:200), x(1:200));
+grid on;
+xlabel ("Time (s)"); ylabel ("x");
+title ("The first 0.2 s of the signal");
+
+%% Its spectrum
+% fft returns complex numbers: their modulus is the amplitude of each
+% frequency.  The two tones stand out of the noise.
+X = fft (x);
+n = numel (x);
+f = (0:n/2-1)' * fs / n;
+A = 2 * abs (X(1:n/2)) / n;
+figure;
+plot (f, A);
+grid on;
+xlabel ("Frequency (Hz)"); ylabel ("Amplitude");
+title ("Spectrum of the signal");
+[~, k] = sort (A, "descend");
+strongest = sort (f(k(1:2)))'
+
+%% A low-pass filter
+% A windowed-sinc FIR filter: 101 taps, passing what is below 80 Hz.
+% freqz gives its frequency response H, a complex number at each
+% frequency: the gain is abs(H), the phase shift angle(H).
+fc = 80;
+m = (-50:50)';
+b = 2*fc/fs * sinc (2*fc/fs * m) .* hamming (101);
+b = b / sum (b);
+[H, w] = freqz (b, 1, 1024, fs);
+figure;
+subplot (2, 1, 1);
+plot (w, 20*log10 (abs (H) + eps)); grid on;
+ylabel ("Gain (dB)"); title ("Frequency response of the filter");
+axis ([0 500 -100 5]);
+subplot (2, 1, 2);
+plot (w, unwrap (angle (H)) * 180/pi); grid on;
+xlabel ("Frequency (Hz)"); ylabel ("Phase (degrees)");
+
+%% Filtering
+% filter runs the signal through it: the 120 Hz tone and most of the
+% noise are gone; what is left is the 50 Hz tone, a little delayed.
+y = filter (b, 1, x);
+figure;
+plot (t(1:200), x(1:200), "Color", [0.7 0.7 0.7]);
+hold on; plot (t(1:200), y(1:200), "LineWidth", 1.5); hold off;
+grid on; legend ("Signal", "Filtered");
+xlabel ("Time (s)");
+title ("Before and after the filter");
+Y = 2 * abs (fft (y)(1:n/2)) / n;
+left_at_120Hz = Y(f == 120) / A(f == 120)
+
+%% A second-order system: Bode and Nyquist plots
+% H(s) = wn^2 / (s^2 + 2 zeta wn s + wn^2): a mass on a spring with a
+% damper, natural frequency wn, damping ratio zeta.  Put s = i*omega to
+% get the frequency response; the poles are the roots of the bottom.
+wn = 10;  zeta = 0.2;
+num = wn^2;  den = [1 2*zeta*wn wn^2];
+poles = roots (den)
+omega = logspace (-1, 3, 400);
+Hs = polyval (num, 1i*omega) ./ polyval (den, 1i*omega);
+figure;
+subplot (2, 1, 1);
+semilogx (omega, 20*log10 (abs (Hs))); grid on;
+ylabel ("Gain (dB)"); title ("Bode plot");
+subplot (2, 1, 2);
+semilogx (omega, angle (Hs) * 180/pi); grid on;
+xlabel ("Frequency (rad/s)"); ylabel ("Phase (degrees)");
+figure;
+plot (real (Hs), imag (Hs), real (Hs), -imag (Hs), "--");
+hold on; plot (-1, 0, "r+", "MarkerSize", 12); hold off;
+axis equal; grid on;
+xlabel ("Re H"); ylabel ("Im H");
+title ("Nyquist plot");
+peak_gain_dB = max (20*log10 (abs (Hs)))

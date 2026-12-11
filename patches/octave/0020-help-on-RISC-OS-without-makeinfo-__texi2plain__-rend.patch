@@ -1,0 +1,398 @@
+From c240514a63f3d8496c2c728c713723bd12231d39 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:24:20 +0200
+Subject: [PATCH 20/44] help on RISC OS without makeinfo: __texi2plain__
+ renders docstrings in Octave; ls/ls_command tests for RISC OS
+---
+ scripts/help/__makeinfo__.m           |  12 ++
+ scripts/help/module.mk                |   3 +-
+ scripts/help/private/__texi2plain__.m | 292 ++++++++++++++++++++++++++
+ scripts/miscellaneous/ls.m            |  15 +-
+ scripts/miscellaneous/ls_command.m    |   2 +
+ 5 files changed, 322 insertions(+), 2 deletions(-)
+ create mode 100644 scripts/help/private/__texi2plain__.m
+
+diff --git a/scripts/help/__makeinfo__.m b/scripts/help/__makeinfo__.m
+index 52c8975..60015a2 100644
+--- a/scripts/help/__makeinfo__.m
++++ b/scripts/help/__makeinfo__.m
+@@ -119,6 +119,18 @@ function [retval, status] = __makeinfo__ (text, output_type = "plain text", fsee
+     text = regexprep (text, '@pxref{(?:[^}]*?),?(?:XREF)?([^,}]+)}', 'see $1');
+   endif
+ 
++  ## RISC OS port: there is no makeinfo; render plain text (and, for
++  ## "html", the same text) in Octave.  @seealso has become @xseealso above.
++  if (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos"))
++      && ! strcmpi (output_type, "texinfo"))
++    retval = __texi2plain__ (text);
++    if (strcmpi (output_type, "html"))
++      retval = ["<pre>\n" strrep(strrep(strrep (retval, "&", "&amp;"), "<", "&lt;"), ">", "&gt;") "</pre>\n"];
++    endif
++    status = 0;
++    return;
++  endif
++
+   file = texi_macros_file ();
+   fid = fopen (file, "r");
+   if (fid < 0)
+diff --git a/scripts/help/module.mk b/scripts/help/module.mk
+index 3284349..2ebe2ce 100644
+--- a/scripts/help/module.mk
++++ b/scripts/help/module.mk
+@@ -4,7 +4,8 @@ FCN_FILE_DIRS += \
+ 
+ %canon_reldir%_PRIVATE_FCN_FILES = \
+   %reldir%/private/__additional_help_message__.m \
+-  %reldir%/private/__strip_html_tags__.m
++  %reldir%/private/__strip_html_tags__.m \
++  %reldir%/private/__texi2plain__.m
+ 
+ %canon_reldir%_FCN_FILES = \
+   %reldir%/.oct-config \
+diff --git a/scripts/help/private/__texi2plain__.m b/scripts/help/private/__texi2plain__.m
+new file mode 100644
+index 0000000..50ee156
+--- /dev/null
++++ b/scripts/help/private/__texi2plain__.m
+@@ -0,0 +1,292 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {@var{txt} =} __texi2plain__ (@var{texi})
++## Undocumented internal function.
++## @end deftypefn
++
++## Plain-text rendering of an Octave docstring without makeinfo (the RISC OS
++## port: there is no makeinfo there).  Handles the Texinfo that Octave's
++## docstrings use; the layout follows "makeinfo --plaintext" closely enough
++## for help (), lookfor () and get_first_help_sentence ().
++
++function txt = __texi2plain__ (texi)
++
++  lines = strsplit (strrep (texi, "\r", ""), "\n", "collapsedelimiters", false);
++  out = {};
++  skip = "";          # inside a block that produces no text (tex, html, ...)
++  example = 0;        # depth of example-like blocks: keep line breaks, indent
++  lists = {};         # stack of "itemize", "enumerate" or "table"
++  counters = [];
++  in_def = false;     # body of a @deftypefn: indented by 5
++  after_def = false;  # a blank line goes between the definitions and the body
++  fillable = false (0); # lines of running text, refilled like makeinfo does
++
++  for i = 1:numel (lines)
++    l = lines{i};
++
++    if (! isempty (skip))
++      if (regexp (l, ['^\s*@end\s+' skip '\b'], "once"))
++        skip = "";
++      endif
++      continue;
++    endif
++
++    [tok, rest] = strtok (strtrim (l));
++
++    switch (tok)
++      case {"@tex", "@iftex", "@html", "@ifhtml", "@ignore", "@ifinfo_never"}
++        skip = tok(2:end);
++        continue;
++      case {"@ifnottex", "@ifnothtml", "@ifinfo", "@end", "@group", ...
++            "@noindent", "@cindex", "@findex", "@opindex", "@vindex", ...
++            "@c", "@comment", "@sp", "@page", "@need", "@anchor", "@float", ...
++            "@node"}
++        if (strcmp (tok, "@end"))
++          what = strtrim (rest);
++          if (any (strcmp (what, {"example", "smallexample", "verbatim", ...
++                                  "display", "format", "smalldisplay", ...
++                                  "lisp", "cartouche"})))
++            example = max (example - 1, 0);
++            out{end+1} = "";
++          elseif (any (strcmp (what, {"itemize", "enumerate", "table", ...
++                                      "ftable", "vtable", "multitable"})))
++            if (! isempty (lists))
++              lists(end) = [];
++              counters(end) = [];
++            endif
++            out{end+1} = "";
++          elseif (any (strcmp (what, {"deftypefn", "deftypefnx"})))
++            in_def = false;
++          endif
++        endif
++        continue;
++      case {"@example", "@smallexample", "@verbatim", "@display", ...
++            "@format", "@smalldisplay", "@lisp", "@cartouche"}
++        example += 1;
++        out{end+1} = "";
++        continue;
++      case "@itemize"
++        lists{end+1} = "itemize";  counters(end+1) = 0;
++        continue;
++      case "@enumerate"
++        lists{end+1} = "enumerate";  counters(end+1) = 0;
++        continue;
++      case {"@table", "@ftable", "@vtable", "@multitable"}
++        lists{end+1} = tok(2:end);  counters(end+1) = 0;
++        continue;
++      case {"@deftypefn", "@deftypefnx", "@deftypefun", "@deftypefunx"}
++        l = def_line (rest);
++        out{end+1} = [" -- " strtrim(inline_markup (l))];
++        in_def = true;
++        after_def = true;
++        continue;
++      case {"@item", "@itemx"}
++        if (! isempty (lists))
++          kind = lists{end};
++          counters(end) += 1;
++          body = strtrim (inline_markup (rest));
++          ind = repmat (" ", 1, 5 * in_def + 3 * (numel (lists) - 1));
++          switch (kind)
++            case "itemize"
++              out{end+1} = [ind "   * " body];
++            case "enumerate"
++              out{end+1} = sprintf ("%s  %d. %s", ind, counters(end), body);
++            case "multitable"
++              out{end+1} = [ind "     " strrep(body, "@tab", "    ")];
++            otherwise   # table
++              out{end+1} = [ind body];
++          endswitch
++          continue;
++        endif
++      case "@tab"
++        if (! isempty (out))
++          out{end} = [out{end} "    " strtrim(inline_markup (rest))];
++        endif
++        continue;
++    endswitch
++
++    if (after_def)
++      out{end+1} = "";
++      after_def = false;
++    endif
++
++    if (example)
++      ind = repmat (" ", 1, 5 * in_def + 5);
++      out{end+1} = [ind inline_markup(l, true)];
++    else
++      t = inline_markup (l);
++      if (isempty (strtrim (t)))
++        out{end+1} = "";
++      else
++        ind = repmat (" ", 1, 5 * in_def + 6 * numel (lists));
++        out{end+1} = [ind strtrim(t)];
++        fillable(numel (out)) = true;
++      endif
++    endif
++  endfor
++
++  out = fill_paragraphs (out, [fillable, false(1, numel (out) - numel (fillable))]);
++  txt = strjoin (out, "\n");
++  ## no more than one blank line in a row, none at the ends
++  txt = regexprep (txt, '\n[ \t]*\n([ \t]*\n)+', "\n\n");
++  txt = regexprep (txt, '^\n+', '');
++  txt = regexprep (txt, '\n+$', '');
++  txt = [txt "\n"];
++
++endfunction
++
++## Join runs of running-text lines with the same indent and wrap them at
++## 79 columns, as "makeinfo --plaintext --fill-column=80" does.
++function out = fill_paragraphs (lines, fillable)
++
++  out = {};
++  i = 1;
++  n = numel (lines);
++  while (i <= n)
++    if (! fillable(i))
++      out{end+1} = lines{i};
++      i++;
++      continue;
++    endif
++    ind = regexp (lines{i}, '^ *', "match", "once");
++    j = i;
++    while (j < n && fillable(j+1)
++           && strcmp (regexp (lines{j+1}, '^ *', "match", "once"), ind))
++      j++;
++    endwhile
++    words = strsplit (strtrim (strjoin (lines(i:j), " ")), " ");
++    words(cellfun ("isempty", words)) = [];
++    cur = ind;
++    for k = 1:numel (words)
++      w = words{k};
++      if (numel (cur) > numel (ind) && numel (cur) + 1 + numel (w) > 79)
++        out{end+1} = cur;
++        cur = [ind w];
++      elseif (numel (cur) > numel (ind))
++        ## two spaces after a full stop, as Texinfo writes them
++        if (any (cur(end) == ".?!") && ! any (regexp (cur, '\<(e\.g|i\.e|etc|vs)\.$')))
++          cur = [cur "  " w];
++        else
++          cur = [cur " " w];
++        endif
++      else
++        cur = [cur w];
++      endif
++    endfor
++    out{end+1} = cur;
++    i = j + 1;
++  endwhile
++
++endfunction
++
++## "{} {@var{y} =} name (@var{x})" -> "Y = name (X)"
++function l = def_line (rest)
++
++  l = strtrim (rest);
++  ## drop the category, the first {...} group
++  if (! isempty (l) && l(1) == "{")
++    depth = 0;
++    for k = 1:numel (l)
++      if (l(k) == "{")
++        depth++;
++      elseif (l(k) == "}")
++        depth--;
++        if (depth == 0)
++          l = strtrim (l(k+1:end));
++          break;
++        endif
++      endif
++    endfor
++  endif
++
++endfunction
++
++## @var{x} -> X (Octave's regexprep has no dynamic replacement)
++function t = upper_vars (t)
++  [tok, sp] = regexp (t, '@var\{([^{}]*)\}', "tokens", "split");
++  if (! isempty (tok))
++    parts = cell (1, 2 * numel (sp) - 1);
++    parts(1:2:end) = sp;
++    parts(2:2:end) = cellfun (@(c) upper (c{1}), tok, "uniformoutput", false);
++    t = [parts{:}];
++  endif
++endfunction
++
++function t = inline_markup (t, literal = false)
++
++  ## @@, @{, @} protected first
++  t = strrep (t, "@@", "\x01");
++  t = strrep (t, "@{", "\x02");
++  t = strrep (t, "@}", "\x03");
++
++  ## see-also macro, before the generic commands
++  t = regexprep (t, '@xseealso\{([^{}]*)\}', "\nSee also: $1.");
++  t = regexprep (t, '@seealso\{([^{}]*)\}', "\nSee also: $1.");
++
++  ## commands without arguments
++  t = regexprep (t, '@dots\{\}', '...');
++  t = regexprep (t, '@(?:result|equiv)\{\}', '=>');
++  t = regexprep (t, '@(?:minus)\{\}', '-');
++  t = regexprep (t, '@(?:error)\{\}', 'error-->');
++  t = regexprep (t, '@(?:print)\{\}', '-|');
++  t = regexprep (t, '@(?:expansion)\{\}', '==>');
++  t = regexprep (t, '@(?:bullet)\{\}', '*');
++  t = regexprep (t, '@(?:TeX|LaTeX)\{\}', 'TeX');
++  t = regexprep (t, '@(?:copyright)\{\}', '(C)');
++  t = regexprep (t, '@tie\{\}', ' ');
++  t = regexprep (t, '@ ', ' ');
++  t = regexprep (t, '@([.!?])', '$1');
++  t = regexprep (t, '@[:*\-/]', '');
++
++  ## commands with one argument, innermost first, until none are left
++  old = "";
++  while (! strcmp (old, t))
++    old = t;
++    t = upper_vars (t);
++    t = regexprep (t, '@(?:code|samp|file|command|option|env|kbd|key|indicateurl|url|uref|email)\{([^{}]*)\}', '''$1''');
++    t = regexprep (t, '@(?:qcode)\{([^{}]*)\}', '$1');
++    t = regexprep (t, '@(?:emph|dfn|cite)\{([^{}]*)\}', '_$1_');
++    t = regexprep (t, '@(?:strong)\{([^{}]*)\}', '*$1*');
++    t = regexprep (t, '@(?:footnote)\{([^{}]*)\}', '($1)');
++    t = regexprep (t, '@[A-Za-z]+\{([^{}]*)\}', '$1');
++  endwhile
++
++  ## a line that is only a command (@noindent and friends seen mid-line)
++  t = regexprep (t, '^\s*@[A-Za-z]+\s*$', '');
++  ## leftover grouping braces (deftypefn arguments)
++  if (! literal)
++    t = strrep (strrep (t, "{", ""), "}", "");
++  endif
++
++  t = strrep (t, "\x01", "@");
++  t = strrep (t, "\x02", "{");
++  t = strrep (t, "\x03", "}");
++
++endfunction
++
++
++## Tested through get_first_help_sentence and __unimplemented__, whose
++## tests use it on RISC OS (a private function can't be called from its own
++## test blocks).
++%!assert (1)
+diff --git a/scripts/miscellaneous/ls.m b/scripts/miscellaneous/ls.m
+index 2bc8a18..6a4c73b 100644
+--- a/scripts/miscellaneous/ls.m
++++ b/scripts/miscellaneous/ls.m
+@@ -174,7 +174,7 @@ endfunction
+ %! assert (! isempty (list));
+ 
+ %!test
+-%! if (isunix ())
++%! if (isunix () && ! any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
+ %!   list = ls ("/");
+ %!   list = (list')(:)';   # transform to a single row vector
+ %!   assert (! isempty (strfind (list, "sbin")));
+@@ -184,6 +184,19 @@ endfunction
+ %!   assert (rows (list) == rows (list2));
+ %! endif
+ 
++## RISC OS: ls lists with readdir; options are ignored
++%!testif ; any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos"))
++%! d = tempname (); mkdir (d);
++%! fclose (fopen (fullfile (d, "x1.txt"), "w"));
++%! mkdir (fullfile (d, "sub"));
++%! unwind_protect
++%!   assert (sort (cellstr (ls (d)))', {"sub", "x1.txt"});
++%!   assert (sort (cellstr (ls ("-l", d)))', {"sub", "x1.txt"});
++%! unwind_protect_cleanup
++%!   confirm_recursive_rmdir (false, "local");
++%!   rmdir (d, "s");
++%! end_unwind_protect
++
+ %!error <all arguments must be character strings> ls (1)
+ ## Test below is valid, but produces confusing output on screen
+ %!#error <command exited abnormally> ls ("-!")
+diff --git a/scripts/miscellaneous/ls_command.m b/scripts/miscellaneous/ls_command.m
+index e99d44f..61ba403 100644
+--- a/scripts/miscellaneous/ls_command.m
++++ b/scripts/miscellaneous/ls_command.m
+@@ -70,6 +70,8 @@ endfunction
+ %! assert (ischar (cmd));
+ %! if (ispc () && ! isunix () && system ("where ls", true))
+ %!   assert (cmd(1:3), "dir");
++%! elseif (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++%!   assert (cmd, "Cat");
+ %! else
+ %!   assert (cmd(1:2), "ls");
+ %! endif
+-- 
+2.43.0
+

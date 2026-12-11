@@ -1,0 +1,363 @@
+From 4dea82c1d6328d38d2f028ff13b8c9e9e85d95ce Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:00:31 +0200
+Subject: [PATCH 06/44] Static builds: the DLD functions are built into
+ liboctinterp as built-ins (AMCOND_DLD_BUILTIN, mk-builtins.pl --dld-builtin,
+ OCTAVE_DLD_AS_BUILTIN)
+---
+ configure.ac                       |   3 +
+ libinterp/corefcn/defun-dld.h      |  16 ++++
+ libinterp/dldfcn/config-module.awk |  37 +++++---
+ libinterp/dldfcn/module.mk         | 148 +++++++++++++++++++++++++++++
+ libinterp/mk-builtins.pl           |  16 +++-
+ libinterp/module.mk                |   7 +-
+ 6 files changed, 211 insertions(+), 16 deletions(-)
+ create mode 100644 libinterp/dldfcn/module.mk
+
+diff --git a/configure.ac b/configure.ac
+index 6f53790..4917754 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -903,6 +903,9 @@ esac
+ 
+ DL_LIBS="$lt_cv_dlopen_libs"
+ 
++## RISC OS port: without shared libraries the DLD functions are built in.
++AM_CONDITIONAL([AMCOND_DLD_BUILTIN], [test $SHARED_LIBS = no])
++
+ if test $SHARED_LIBS = yes; then
+   LIBOCTINTERP="-loctinterp"
+   LIBOCTAVE="-loctave"
+diff --git a/libinterp/corefcn/defun-dld.h b/libinterp/corefcn/defun-dld.h
+index 1309135..f3b42a6 100644
+--- a/libinterp/corefcn/defun-dld.h
++++ b/libinterp/corefcn/defun-dld.h
+@@ -133,6 +133,22 @@
+   DEFINE_FUNX_INSTALLER_FUN (name, fname, gname, doc)                   \
+   DECLARE_STATIC_METHODX (fname, interp_name, args_name, nargout_name)
+ 
++// OCTAVE_DLD_AS_BUILTIN (static builds, the RISC OS port): the DLD
++// functions are compiled into liboctinterp and registered by builtins.cc
++// (mk-builtins.pl --dld-builtin), so they are ordinary built-ins.
++
++#if defined (OCTAVE_DLD_AS_BUILTIN)
++#  include "defun.h"
++#  undef DEFUN_DLD
++#  undef DEFUNX_DLD
++#  undef DEFMETHOD_DLD
++#  undef DEFMETHODX_DLD
++#  define DEFUN_DLD DEFUN
++#  define DEFUNX_DLD DEFUNX
++#  define DEFMETHOD_DLD DEFMETHOD
++#  define DEFMETHODX_DLD DEFMETHODX
++#endif
++
+ // The oct-conf-post.h file defines OCTAVE_USE_STATIC_DEFUN to force all
+ // dynamically loaded interpreter functions and methods to be static.
+ 
+diff --git a/libinterp/dldfcn/config-module.awk b/libinterp/dldfcn/config-module.awk
+index 2ec1108..bd57f90 100644
+--- a/libinterp/dldfcn/config-module.awk
++++ b/libinterp/dldfcn/config-module.awk
+@@ -56,6 +56,22 @@ BEGIN {
+   sep = " \\\n";
+   print "DLDFCN_LIBS = $(DLDFCN_SRC:.cc=.la)";
+   print "";
++  print "DLDFCN_OCT_FILES = $(DLDFCN_LIBS:.la=.oct)";
++  print "";
++  ## RISC OS port: without shared libraries (AMCOND_DLD_BUILTIN) the DLD
++  ## functions go into one convenience library linked into liboctinterp,
++  ## and mk-builtins.pl --dld-builtin registers them as built-ins.
++  allcpp = ""; alllibs = "";
++  for (i = 1; i <= nfiles; i++) {
++    allcpp = allcpp " " cppflags[i];
++    alllibs = alllibs " " ldflags[i] " " libraries[i];
++  }
++  print "if AMCOND_DLD_BUILTIN";
++  print "noinst_LTLIBRARIES += %reldir%/libdldfcn.la";
++  print "%canon_reldir%_libdldfcn_la_SOURCES = $(DLDFCN_SRC)";
++  printf ("%%canon_reldir%%_libdldfcn_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) -DOCTAVE_DLD_AS_BUILTIN%s\n", allcpp);
++  printf ("%%canon_reldir%%_libdldfcn_la_LIBADD =%s\n", alllibs);
++  print "else";
+   print "octlib_LTLIBRARIES += $(DLDFCN_LIBS)";
+   print "";
+   print "## Use stamp files to avoid problems with checking timestamps";
+@@ -83,12 +99,20 @@ BEGIN {
+             basename);
+   }
+ 
++  print "";
++  print "OCTAVE_INTERPRETER_TARGETS += \\";
++  print "  $(DLDFCN_OCT_FILES)";
++  print "";
++  print "OCT_FILE_LIBS += \\";
++  print " $(DLDFCN_LIBS)";
++  print "";
++  print "OCT_FILES += \\";
++  print " $(DLDFCN_OCT_FILES)";
++  print "endif";
+   print "";
+   print "$(srcdir)/%reldir%/module.mk: $(srcdir)/%reldir%/config-module.sh $(srcdir)/%reldir%/config-module.awk $(srcdir)/%reldir%/module-files";
+   print "\t$(AM_V_GEN)$(SHELL) $(srcdir)/%reldir%/config-module.sh $(srcdir)";
+ 
+-  print "";
+-  print "DLDFCN_OCT_FILES = $(DLDFCN_LIBS:.la=.oct)";
+   print "";
+   print "DLDFCN_DEFUN_FILES = $(DLDFCN_SRC)";
+   print "";
+@@ -105,15 +129,6 @@ BEGIN {
+   print "OCT_FILE_PKG_ADD_FILES += \\";
+   print "  $(DLDFCN_PKG_ADD_FILE)";
+   print "";
+-  print "OCTAVE_INTERPRETER_TARGETS += \\";
+-  print "  $(DLDFCN_OCT_FILES)";
+-  print "";
+-  print "OCT_FILE_LIBS += \\";
+-  print " $(DLDFCN_LIBS)";
+-  print "";
+-  print "OCT_FILES += \\";
+-  print " $(DLDFCN_OCT_FILES)";
+-  print "";
+   print "DIRSTAMP_FILES += %reldir%/$(octave_dirstamp)";
+ 
+   print "";
+diff --git a/libinterp/dldfcn/module.mk b/libinterp/dldfcn/module.mk
+new file mode 100644
+index 0000000..a9d68ef
+--- /dev/null
++++ b/libinterp/dldfcn/module.mk
+@@ -0,0 +1,148 @@
++## DO NOT EDIT -- generated from module-files by config-module.awk
++
++EXTRA_DIST += \
++  %reldir%/config-module.sh \
++  %reldir%/config-module.awk \
++  %reldir%/module-files \
++  %reldir%/oct-qhull.h
++
++DLDFCN_SRC = \
++  %reldir%/__delaunayn__.cc \
++  %reldir%/__fltk_uigetfile__.cc \
++  %reldir%/__glpk__.cc \
++  %reldir%/__init_fltk__.cc \
++  %reldir%/__init_gnuplot__.cc \
++  %reldir%/__ode15__.cc \
++  %reldir%/__voronoi__.cc \
++  %reldir%/audiodevinfo.cc \
++  %reldir%/audioread.cc \
++  %reldir%/convhulln.cc \
++  %reldir%/fftw.cc \
++  %reldir%/gzip.cc
++
++DLDFCN_LIBS = $(DLDFCN_SRC:.cc=.la)
++
++DLDFCN_OCT_FILES = $(DLDFCN_LIBS:.la=.oct)
++
++if AMCOND_DLD_BUILTIN
++noinst_LTLIBRARIES += %reldir%/libdldfcn.la
++%canon_reldir%_libdldfcn_la_SOURCES = $(DLDFCN_SRC)
++%canon_reldir%_libdldfcn_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) -DOCTAVE_DLD_AS_BUILTIN $(QHULL_CPPFLAGS) $(FLTK_CPPFLAGS) $(FT2_CPPFLAGS) $(GLPK_CPPFLAGS) $(FLTK_CPPFLAGS) $(FT2_CPPFLAGS) $(FONTCONFIG_CPPFLAGS) $(FT2_CPPFLAGS) $(FONTCONFIG_CPPFLAGS) $(SUNDIALS_XCPPFLAGS) $(QHULL_CPPFLAGS) $(PORTAUDIO_CPPFLAGS) $(SNDFILE_CPPFLAGS) $(QHULL_CPPFLAGS) $(FFTW_XCPPFLAGS) $(Z_CPPFLAGS) $(BZ2_CPPFLAGS)
++%canon_reldir%_libdldfcn_la_LIBADD = $(QHULL_LDFLAGS) $(QHULL_LIBS) $(FLTK_LDFLAGS) $(FT2_LDFLAGS) $(FLTK_LIBS) $(FT2_LIBS) $(GLPK_LDFLAGS) $(GLPK_LIBS) $(FLTK_LDFLAGS) $(FT2_LDFLAGS) $(FLTK_LIBS) $(FT2_LIBS) $(OPENGL_LIBS)   $(SUNDIALS_XLDFLAGS) $(SUNDIALS_XLIBS) $(QHULL_LDFLAGS) $(QHULL_LIBS) $(PORTAUDIO_LDFLAGS) $(PORTAUDIO_LIBS) $(SNDFILE_LDFLAGS) $(SNDFILE_LIBS) $(QHULL_LDFLAGS) $(QHULL_LIBS) $(FFTW_XLDFLAGS) $(FFTW_XLIBS) $(Z_LDFLAGS) $(BZ2_LDFLAGS) $(Z_LIBS) $(BZ2_LIBS)
++else
++octlib_LTLIBRARIES += $(DLDFCN_LIBS)
++
++## Use stamp files to avoid problems with checking timestamps
++## of symbolic links
++
++%.oct : %.la
++	$(AM_V_GEN)$(INSTALL_PROGRAM) %reldir%/.libs/$(shell $(SED) -n -e "s/dlname='\([^']*\)'/\1/p" < $<) $@
++
++%canon_reldir%___delaunayn___la_SOURCES = %reldir%/__delaunayn__.cc
++%canon_reldir%___delaunayn___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(QHULL_CPPFLAGS)
++%canon_reldir%___delaunayn___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(QHULL_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___delaunayn___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(QHULL_LIBS)
++%canon_reldir%___delaunayn___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%___fltk_uigetfile___la_SOURCES = %reldir%/__fltk_uigetfile__.cc
++%canon_reldir%___fltk_uigetfile___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(FLTK_CPPFLAGS) $(FT2_CPPFLAGS)
++%canon_reldir%___fltk_uigetfile___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(FLTK_LDFLAGS) $(FT2_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___fltk_uigetfile___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(FLTK_LIBS) $(FT2_LIBS)
++%canon_reldir%___fltk_uigetfile___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%___glpk___la_SOURCES = %reldir%/__glpk__.cc
++%canon_reldir%___glpk___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(GLPK_CPPFLAGS)
++%canon_reldir%___glpk___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(GLPK_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___glpk___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(GLPK_LIBS)
++%canon_reldir%___glpk___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%___init_fltk___la_SOURCES = %reldir%/__init_fltk__.cc
++%canon_reldir%___init_fltk___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(FLTK_CPPFLAGS) $(FT2_CPPFLAGS) $(FONTCONFIG_CPPFLAGS)
++%canon_reldir%___init_fltk___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(FLTK_LDFLAGS) $(FT2_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___init_fltk___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(FLTK_LIBS) $(FT2_LIBS) $(OPENGL_LIBS)
++%canon_reldir%___init_fltk___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%___init_gnuplot___la_SOURCES = %reldir%/__init_gnuplot__.cc
++%canon_reldir%___init_gnuplot___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(FT2_CPPFLAGS) $(FONTCONFIG_CPPFLAGS)
++%canon_reldir%___init_gnuplot___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG)  $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___init_gnuplot___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) 
++%canon_reldir%___init_gnuplot___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%___ode15___la_SOURCES = %reldir%/__ode15__.cc
++%canon_reldir%___ode15___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(SUNDIALS_XCPPFLAGS)
++%canon_reldir%___ode15___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(SUNDIALS_XLDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___ode15___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(SUNDIALS_XLIBS)
++%canon_reldir%___ode15___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%___voronoi___la_SOURCES = %reldir%/__voronoi__.cc
++%canon_reldir%___voronoi___la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(QHULL_CPPFLAGS)
++%canon_reldir%___voronoi___la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(QHULL_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%___voronoi___la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(QHULL_LIBS)
++%canon_reldir%___voronoi___la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%_audiodevinfo_la_SOURCES = %reldir%/audiodevinfo.cc
++%canon_reldir%_audiodevinfo_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(PORTAUDIO_CPPFLAGS)
++%canon_reldir%_audiodevinfo_la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(PORTAUDIO_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%_audiodevinfo_la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(PORTAUDIO_LIBS)
++%canon_reldir%_audiodevinfo_la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%_audioread_la_SOURCES = %reldir%/audioread.cc
++%canon_reldir%_audioread_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(SNDFILE_CPPFLAGS)
++%canon_reldir%_audioread_la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(SNDFILE_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%_audioread_la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(SNDFILE_LIBS)
++%canon_reldir%_audioread_la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%_convhulln_la_SOURCES = %reldir%/convhulln.cc
++%canon_reldir%_convhulln_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(QHULL_CPPFLAGS)
++%canon_reldir%_convhulln_la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(QHULL_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%_convhulln_la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(QHULL_LIBS)
++%canon_reldir%_convhulln_la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%_fftw_la_SOURCES = %reldir%/fftw.cc
++%canon_reldir%_fftw_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(FFTW_XCPPFLAGS)
++%canon_reldir%_fftw_la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(FFTW_XLDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%_fftw_la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(FFTW_XLIBS)
++%canon_reldir%_fftw_la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++%canon_reldir%_gzip_la_SOURCES = %reldir%/gzip.cc
++%canon_reldir%_gzip_la_CPPFLAGS = $(libinterp_liboctinterp_la_CPPFLAGS) $(Z_CPPFLAGS) $(BZ2_CPPFLAGS)
++%canon_reldir%_gzip_la_LDFLAGS = $(AM_LDFLAGS) -avoid-version -module $(NO_UNDEFINED_LDFLAG) $(Z_LDFLAGS) $(BZ2_LDFLAGS) $(OCT_LINK_OPTS) $(OCT_LINK_DEPS) $(WARN_LDFLAGS)
++%canon_reldir%_gzip_la_LIBADD = $(DLD_LIBOCTINTERP_LIBADD) $(Z_LIBS) $(BZ2_LIBS)
++%canon_reldir%_gzip_la_DEPENDENCIES = $(OCT_LTLINK_DEPS)
++
++OCTAVE_INTERPRETER_TARGETS += \
++  $(DLDFCN_OCT_FILES)
++
++OCT_FILE_LIBS += \
++ $(DLDFCN_LIBS)
++
++OCT_FILES += \
++ $(DLDFCN_OCT_FILES)
++endif
++
++$(srcdir)/%reldir%/module.mk: $(srcdir)/%reldir%/config-module.sh $(srcdir)/%reldir%/config-module.awk $(srcdir)/%reldir%/module-files
++	$(AM_V_GEN)$(SHELL) $(srcdir)/%reldir%/config-module.sh $(srcdir)
++
++DLDFCN_DEFUN_FILES = $(DLDFCN_SRC)
++
++DLDFCN_PKG_ADD_FILE = %reldir%/PKG_ADD
++
++%reldir%/PKG_ADD: $(DLDFCN_DEFUN_FILES) $(srcdir)/build-aux/mk-pkg-add.sh | %reldir%/$(octave_dirstamp)
++	$(AM_V_GEN)rm -f $@-t && \
++	$(SHELL) $(srcdir)/build-aux/mk-pkg-add.sh "$(srcdir)" $(DLDFCN_DEFUN_FILES) > $@-t && \
++	mv $@-t $@
++
++LIBINTERP_DEFUN_FILES += \
++  $(DLDFCN_DEFUN_FILES)
++
++OCT_FILE_PKG_ADD_FILES += \
++  $(DLDFCN_PKG_ADD_FILE)
++
++DIRSTAMP_FILES += %reldir%/$(octave_dirstamp)
++
++libinterp_CLEANFILES += \
++  $(DLDFCN_PKG_ADD_FILE) \
++  $(DLDFCN_OCT_FILES)
++
++libinterp_MAINTAINERCLEANFILES += \
++  $(srcdir)/%reldir%/module.mk
+diff --git a/libinterp/mk-builtins.pl b/libinterp/mk-builtins.pl
+index 815c9de..99de643 100755
+--- a/libinterp/mk-builtins.pl
++++ b/libinterp/mk-builtins.pl
+@@ -27,6 +27,10 @@
+ 
+ $make_header = 0;
+ $make_source = 0;
++## With --dld-builtin (static builds: the RISC OS port), DEFUN_DLD and
++## DEFMETHOD_DLD functions are built into liboctinterp and registered as
++## built-in functions like DEFUN and DEFMETHOD.
++$dld = "";
+ 
+ $have_options = 1;
+ 
+@@ -40,6 +44,10 @@ while ($have_options)
+ 
+       $make_header = 1;
+     }
++  elsif ($opt eq "--dld-builtin")
++    {
++      $dld = "(?:_DLD)?";
++    }
+   elsif ($opt eq "--source")
+     {
+       die "mk-builtins.pl: only one of --header or --source may be specified" if ($make_header);
+@@ -79,12 +87,12 @@ if ($make_header)
+ 
+     while (<$fh>)
+     {
+-      if (/^[ \t]*DEF(METHOD|UN)[ \t]*\( *([^ ,]*).*$/)
++      if (/^[ \t]*DEF(METHOD|UN)$dld[ \t]*\( *([^ ,]*).*$/)
+       {
+         $name = "F$2";
+         $is_method = ($1 eq "METHOD");
+       }
+-      elsif (/^[ \t]*DEF(METHOD|UN)X[ \t]*\( *"[^"]*" *, *([^ ,]*).*$/)
++      elsif (/^[ \t]*DEF(METHOD|UN)X$dld[ \t]*\( *"[^"]*" *, *([^ ,]*).*$/)
+       {
+         $name = $2;
+         $is_method = ($1 eq "METHOD");
+@@ -207,13 +215,13 @@ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
+     while ($line = <$fh>)
+     {
+-      if ($line =~ /^ *DEF(METHOD|UN) *\( *([^ ,]*) *,.*$/)
++      if ($line =~ /^ *DEF(METHOD|UN)$dld *\( *([^ ,]*) *,.*$/)
+       {
+         $type = "fun";
+         $fname = "F$2";
+         $name = "$2";
+       }
+-      elsif ($line =~ /^ *DEF(METHOD|UN)X *\( *"([^"]*)" *, *([^ ,]*) *,.*$/)
++      elsif ($line =~ /^ *DEF(METHOD|UN)X$dld *\( *"([^"]*)" *, *([^ ,]*) *,.*$/)
+       {
+         $type = "fun";
+         $fname = "$3";
+diff --git a/libinterp/module.mk b/libinterp/module.mk
+index f57d15d..f6e7c99 100644
+--- a/libinterp/module.mk
++++ b/libinterp/module.mk
+@@ -122,7 +122,13 @@ include %reldir%/corefcn/module.mk
+ include %reldir%/dldfcn/module.mk
+ 
+ DLD_LIBOCTINTERP_LIBADD = $(OCT_LTLINK_DEPS)
++if AMCOND_DLD_BUILTIN
++LIBINTERP_DLDFCN_LIBADD = %reldir%/dldfcn/libdldfcn.la
++mkbuiltins_dld_opt = --dld-builtin
++else
+ LIBINTERP_DLDFCN_LIBADD =
++mkbuiltins_dld_opt =
++endif
+ 
+ %canon_reldir%_liboctinterp_la_SOURCES = \
+   %reldir%/octave.cc \
+@@ -213,7 +219,6 @@ nobase_libinterptests_DATA = $(LIBINTERP_TST_FILES)
+ %reldir%/liboctinterp-build-info.cc: %reldir%/liboctinterp-build-info.in.cc HG-ID | %reldir%/$(octave_dirstamp)
+ 	$(AM_V_GEN)$(build-info-commands)
+ 
+-mkbuiltins_dld_opt =
+ 
+ %reldir%/builtins.cc: $(LIBINTERP_DEFUN_FILES) %reldir%/mk-builtins.pl | %reldir%/$(octave_dirstamp)
+ 	$(AM_V_GEN)rm -f $@-t && \
+-- 
+2.43.0
+

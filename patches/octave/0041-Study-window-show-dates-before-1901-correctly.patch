@@ -1,0 +1,46 @@
+From 8f2de4e012fa2df5096b1a66c405fa298c027073 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 11:24:25 +0200
+Subject: [PATCH 41/44] Study window: show dates before 1901 correctly
+
+date_text went through time_t, which is 32-bit on RISC OS, so any
+date before December 1901 (GISTEMP starts in 1880) printed as
+1901-12-13.  Work out the civil date from the datenum directly.
+---
+ libinterp/corefcn/riscos-study.cc | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-study.cc b/libinterp/corefcn/riscos-study.cc
+index 350ceb4..ab74821 100644
+--- a/libinterp/corefcn/riscos-study.cc
++++ b/libinterp/corefcn/riscos-study.cc
+@@ -224,11 +224,21 @@ namespace riscos_study
+   static std::string
+   date_text (double dn)
+   {
+-    // datenum -> yyyy-mm-dd (days from year 0; 719529 is 1970-01-01).
+-    std::time_t t = static_cast<std::time_t> ((dn - 719529.0) * 86400.0);
+-    std::tm tm = *std::gmtime (&t);
+-    char b[16];
+-    std::strftime (b, sizeof (b), "%Y-%m-%d", &tm);
++    // datenum -> yyyy-mm-dd, by days from 1970-01-01 (719529) and the
++    // civil-from-days algorithm: time_t is 32-bit here and stops at 1901.
++    long z = static_cast<long> (std::floor (dn)) - 719529 + 719468;
++    long era = (z >= 0 ? z : z - 146096) / 146097;
++    long doe = z - era * 146097;
++    long yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365;
++    long y = yoe + era * 400;
++    long doy = doe - (365*yoe + yoe/4 - yoe/100);
++    long mp = (5*doy + 2) / 153;
++    long d = doy - (153*mp + 2) / 5 + 1;
++    long m = mp + (mp < 10 ? 3 : -9);
++    if (m <= 2)
++      y++;
++    char b[64];
++    std::snprintf (b, sizeof (b), "%04ld-%02ld-%02ld", y, m, d);
+     return b;
+   }
+ 
+-- 
+2.43.0
+

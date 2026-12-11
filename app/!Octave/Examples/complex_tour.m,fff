@@ -1,0 +1,67 @@
+%% A tour of complex numbers
+% Run it with "run complex_tour", or make a report of it (a web page
+% with every result and figure) with "publish complex_tour.m".
+
+%% Complex numbers are built in
+% i (or j) is the square root of -1.  abs gives the modulus, angle the
+% argument in radians, conj the conjugate.
+z = 3 + 4i
+[abs(z), angle(z), real(conj (z)), imag(conj (z))]
+euler = exp (1i*pi) + 1          % Euler's identity: zero, to rounding
+
+%% Roots of unity
+% roots finds every root of a polynomial, complex ones too: here the
+% seven solutions of z^7 = 1, evenly spaced round the unit circle.
+r = roots ([1 0 0 0 0 0 0 -1])
+figure;
+t = linspace (0, 2*pi, 200);
+plot (cos (t), sin (t), "-", "Color", [0.6 0.6 0.6]);
+hold on;
+plot (real (r), imag (r), "o", "MarkerSize", 10, "MarkerFaceColor", [0.8 0.4 0.1]);
+hold off;
+axis equal; grid on;
+xlabel ("Real part"); ylabel ("Imaginary part");
+title ("The seven 7th roots of unity");
+
+%% Domain colouring
+% A picture of f(z) = (z^2 - 1) / (z^2 + 1): the colour is the argument
+% of f(z), the brightness falls with its modulus.  Zeros (at +1 and -1)
+% are where every colour meets; poles (at +i and -i) are where every
+% colour meets as well, the other way round.
+[x, y] = meshgrid (linspace (-2, 2, 400));
+Z = x + 1i*y;
+F = (Z.^2 - 1) ./ (Z.^2 + 1);
+H = mod (angle (F) / (2*pi), 1);
+V = 1 - 0.6 * mod (log2 (abs (F) + eps), 1);
+img = hsv2rgb (cat (3, H, 0.9*ones (size (H)), V));
+figure;
+image ([-2 2], [-2 2], img);
+axis xy equal tight;
+xlabel ("Re z"); ylabel ("Im z");
+title ("Domain colouring of (z^2 - 1)/(z^2 + 1)");
+
+%% A conformal map: the Joukowski aerofoil
+% w = z + 1/z maps a circle through z = 1 that is a little off centre
+% onto the outline of an aerofoil, which is how early wing shapes were
+% worked out.  Circles round the same centre map to the flow lines round
+% it.
+c = -0.1 + 0.1i;  R = abs (1 - c);
+figure; hold on;
+for k = 1:6
+  z = c + (R * (1 + 0.15*(k-1))) * exp (1i*t);
+  w = z + 1 ./ z;
+  plot (real (w), imag (w), "LineWidth", 1 + (k == 1));
+end
+hold off;
+axis equal; grid on;
+xlabel ("Re w"); ylabel ("Im w");
+title ("Joukowski map of circles: an aerofoil and the lines round it");
+
+%% Residues and a contour integral
+% The residue theorem: the integral of f round a closed curve is 2*pi*i
+% times the sum of the residues inside.  For f(z) = 1/(z^2 + 1) and a
+% circle of radius 1 round z = i, only the pole at i is inside.
+[res, poles] = residue (1, [1 0 1])
+g = @(s) 1 ./ ((1i + exp (1i*s)).^2 + 1) .* 1i .* exp (1i*s);   % f(z(s)) z'(s)
+by_integral = integral (g, 0, 2*pi)
+by_residue = 2i*pi * res(poles == 1i)

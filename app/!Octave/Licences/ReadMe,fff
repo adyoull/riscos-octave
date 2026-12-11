@@ -1,0 +1,45 @@
+!Octave.Licences
+================
+
+GNU Octave 11.3.0 is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public Licence, version 3 or later
+(Octave-GPL3).  It comes with NO WARRANTY.  https://octave.org
+
+The complete source of this build, including the RISC OS changes and every
+library below, is published with the release:
+https://github.com/adyoull/riscos-octave/releases
+
+Built into the program (each licence is in the file of that name):
+
+  SuiteSparse 7.14.1   (Timothy A. Davis and others): AMD, BTF, CAMD,
+                       CCOLAMD, COLAMD, CHOLMOD, CXSparse, KLU, UMFPACK,
+                       SPQR, SuiteSparse_config.  UMFPACK, SPQR and parts
+                       of CHOLMOD are GPL; the rest BSD-3-Clause or LGPL.
+                       SuiteSparse-all lists them all.
+  SUNDIALS 7.9.0       BSD-3-Clause: SUNDIALS, SUNDIALS-NOTICE
+  FFTW 3.3.10          GPL v2 or later: FFTW
+  GLPK 5.0             GPL v3 or later: GLPK
+  Qhull 2020.2         Qhull licence: Qhull
+  ARPACK-ng 3.9.1      BSD-3-Clause: ARPACK-ng
+  qrupdate 1.1.2       GPL v3 or later: qrupdate
+  PCRE2 10.49          BSD-3-Clause: PCRE2
+  zlib 1.3.1           zlib licence: zlib
+  FreeType 2.10.1      FreeType Project Licence: FreeType-FTL
+                       (portions of this software are copyright
+                       (C) 2019 The FreeType Project, www.freetype.org;
+                       all rights reserved)
+  libpng 1.6.37        libpng licence: libpng
+  fast_float 9.0.0     MIT: fast_float
+  stb_image 2.34,      public domain or MIT: stb
+  stb_image_write 1.19
+  gnulib               GPL v3 or later (part of Octave's source)
+  UnixLib 5.0.3.13     the C library: UnixLib
+  libgfortran          GCC 10.2's Fortran runtime, under the GPL v3 with
+                       the GCC Runtime Library Exception
+
+In !Octave.lib:
+
+  OpenBLAS 0.3.34      BSD-3-Clause: OpenBLAS
+
+Plots use !MesaLibs (riscos-mesa), installed separately, under its own
+licences.

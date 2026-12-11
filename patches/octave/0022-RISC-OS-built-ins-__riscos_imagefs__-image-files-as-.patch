@@ -1,0 +1,212 @@
+From 5f0e41643cff2791d07742aca257295edfae08bd Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 10:12:20 +0200
+Subject: [PATCH 22/44] RISC OS built-ins: __riscos_imagefs__ (image files as
+ folders), __riscos_filetype__, __riscos_gunzip__ (zlib)
+---
+ libinterp/corefcn/module.mk |   1 +
+ libinterp/corefcn/riscos.cc | 180 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 181 insertions(+)
+ create mode 100644 libinterp/corefcn/riscos.cc
+
+diff --git a/libinterp/corefcn/module.mk b/libinterp/corefcn/module.mk
+index 1507700..e84b621 100644
+--- a/libinterp/corefcn/module.mk
++++ b/libinterp/corefcn/module.mk
+@@ -270,6 +270,7 @@ COREFCN_SRC = \
+   %reldir%/symrec.cc \
+   %reldir%/symscope.cc \
+   %reldir%/symtab.cc \
++  %reldir%/riscos.cc \
+   %reldir%/syscalls.cc \
+   %reldir%/sysdep.cc \
+   %reldir%/text-engine.cc \
+diff --git a/libinterp/corefcn/riscos.cc b/libinterp/corefcn/riscos.cc
+new file mode 100644
+index 0000000..a073640
+--- /dev/null
++++ b/libinterp/corefcn/riscos.cc
+@@ -0,0 +1,180 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++// RISC OS port: small built-ins used by the .m files on RISC OS.
++//   __riscos_imagefs__   image files (SparkFS archives, ...) as folders
++//   __riscos_filetype__  read or set a file's RISC OS filetype
++//   __riscos_gunzip__    decompress a .gz file with zlib
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include <cstdio>
++#include <string>
++
++#if defined (__riscos__)
++#  include <kernel.h>
++#  include <swis.h>
++#  include <unixlib/local.h>
++#  include <features.h>
++#endif
++
++#if defined (HAVE_Z)
++#  include <zlib.h>
++#endif
++
++#include "defun.h"
++#include "error.h"
++#include "errwarn.h"
++#include "ovl.h"
++#include "utils.h"
++
++#if defined (__riscos__)
++
++// UnixLib reads this (weak) to decide whether an image file (a SparkFS
++// archive, a DOS disc image, ...) is a file (1, its default) or a folder (0).
++int __feature_imagefs_is_file = 1;
++
++static std::string
++riscos_name (const std::string& unix_name)
++{
++  char buf[1024];
++  if (! __riscosify_std (unix_name.c_str (), 0, buf, sizeof (buf), nullptr))
++    error ("cannot translate '%s' to a RISC OS name", unix_name.c_str ());
++  return std::string (buf);
++}
++
++#endif
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++DEFUN (__riscos_imagefs__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn  {} {@var{old} =} __riscos_imagefs__ ()
++@deftypefnx {} {@var{old} =} __riscos_imagefs__ (@var{as_folders})
++Undocumented internal function.  On RISC OS, whether image files (such as
++archives opened by SparkFS) are treated as folders; returns the old setting.
++@end deftypefn */)
++{
++  int nargin = args.length ();
++  if (nargin > 1)
++    print_usage ();
++
++#if defined (__riscos__)
++  bool old = (__feature_imagefs_is_file == 0);
++  if (nargin == 1)
++    __feature_imagefs_is_file = args(0).bool_value () ? 0 : 1;
++  return ovl (old);
++#else
++  return ovl (false);
++#endif
++}
++
++DEFUN (__riscos_filetype__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn  {} {@var{type} =} __riscos_filetype__ (@var{file})
++@deftypefnx {} {} __riscos_filetype__ (@var{file}, @var{type})
++Undocumented internal function.  On RISC OS, read or set the filetype of
++@var{file} (a number such as 0xDDC); -1 if it has none.
++@end deftypefn */)
++{
++  int nargin = args.length ();
++  if (nargin < 1 || nargin > 2)
++    print_usage ();
++
++  std::string file = args(0).xstring_value ("__riscos_filetype__: FILE must be a string");
++
++#if defined (__riscos__)
++  std::string ro = riscos_name (file);
++  _kernel_oserror *e;
++  if (nargin == 2)
++    {
++      int type = args(1).xint_value ("__riscos_filetype__: TYPE must be a number");
++      e = _swix (OS_File, _INR (0, 2), 18, ro.c_str (), type);
++      if (e)
++        error ("__riscos_filetype__: %s", e->errmess);
++      return ovl ();
++    }
++  int objtype = 0, filetype = -1;
++  e = _swix (OS_File, _INR (0, 1) | _OUT (0) | _OUT (6), 23, ro.c_str (),
++             &objtype, &filetype);
++  if (e)
++    error ("__riscos_filetype__: %s", e->errmess);
++  if (objtype == 0)
++    error ("__riscos_filetype__: %s: not found", file.c_str ());
++  return ovl (filetype);
++#else
++  return ovl (-1);
++#endif
++}
++
++DEFUN (__riscos_gunzip__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {} __riscos_gunzip__ (@var{gzfile}, @var{outfile})
++Undocumented internal function.  Decompress @var{gzfile} into @var{outfile}
++with zlib (there is no gzip command on RISC OS).
++@end deftypefn */)
++{
++  if (args.length () != 2)
++    print_usage ();
++
++  std::string in = args(0).xstring_value ("__riscos_gunzip__: GZFILE must be a string");
++  std::string out = args(1).xstring_value ("__riscos_gunzip__: OUTFILE must be a string");
++
++#if defined (HAVE_Z)
++  gzFile gz = gzopen (in.c_str (), "rb");
++  if (! gz)
++    error ("__riscos_gunzip__: cannot open %s", in.c_str ());
++  FILE *f = std::fopen (out.c_str (), "wb");
++  if (! f)
++    {
++      gzclose (gz);
++      error ("__riscos_gunzip__: cannot create %s", out.c_str ());
++    }
++  static char buf[65536];
++  int n;
++  bool ok = true;
++  while ((n = gzread (gz, buf, sizeof (buf))) > 0)
++    if (std::fwrite (buf, 1, n, f) != static_cast<std::size_t> (n))
++      {
++        ok = false;
++        break;
++      }
++  int zerr = 0;
++  const char *zmsg = (n < 0) ? gzerror (gz, &zerr) : nullptr;
++  gzclose (gz);
++  if (std::fclose (f) != 0)
++    ok = false;
++  if (n < 0)
++    error ("__riscos_gunzip__: %s: %s", in.c_str (), zmsg);
++  if (! ok)
++    error ("__riscos_gunzip__: write to %s failed", out.c_str ());
++  return ovl ();
++#else
++  octave_unused_parameter (in);
++  octave_unused_parameter (out);
++  err_disabled_feature ("__riscos_gunzip__", "zlib");
++#endif
++}
++
++OCTAVE_END_NAMESPACE(octave)
+-- 
+2.43.0
+

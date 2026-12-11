@@ -1,0 +1,81 @@
+From de27bdab8d060313f1cdd9831a313f73bc65a6c4 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 10:01:04 +0200
+Subject: [PATCH 05/44] RISC OS: listed directories '_x' are class directories
+ '@x' (UnixLib stores '@' as '_')
+---
+ libinterp/corefcn/load-path.cc | 30 ++++++++++++++++++++++++++----
+ 1 file changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/libinterp/corefcn/load-path.cc b/libinterp/corefcn/load-path.cc
+index 6c0a994..0fb3814 100644
+--- a/libinterp/corefcn/load-path.cc
++++ b/libinterp/corefcn/load-path.cc
+@@ -87,6 +87,28 @@ maybe_canonicalize (const std::string& dir_arg)
+   return dir;
+ }
+ 
++#if defined (__riscos)
++// RISC OS port: UnixLib stores a leading '@' as '_' (FileCore can't hold
++// '@') and lists the name back with '_'.  A listed directory "_x" (not
++// "__x") is taken to be an Octave class directory "@x".  Octave builds
++// "@x" paths itself and UnixLib maps those to "_x", so only names read
++// from a directory listing need this.
++static std::string
++riscos_listed_name (const std::string& dir, const std::string& name)
++{
++  if (name.size () > 1 && name[0] == '_' && name[1] != '_'
++      && sys::dir_exists (sys::file_ops::concat (dir, name)))
++    return '@' + name.substr (1);
++  return name;
++}
++#else
++static inline const std::string&
++riscos_listed_name (const std::string&, const std::string& name)
++{
++  return name;
++}
++#endif
++
+ static void
+ maybe_add_path_elts (std::string& path, const std::string& dir)
+ {
+@@ -214,7 +236,7 @@ subdirs_modified (const std::string& d, const sys::file_time& last_checked)
+ 
+       for (octave_idx_type i = 0; i < len; i++)
+         {
+-          std::string fname = flist[i];
++          std::string fname = riscos_listed_name (d, flist[i]);
+ 
+           std::string full_name = sys::file_ops::concat (d, fname);
+ 
+@@ -1355,7 +1377,7 @@ get_fcn_files (const std::string& d)
+ 
+       for (octave_idx_type i = 0; i < len; i++)
+         {
+-          std::string fname = flist[i];
++          std::string fname = riscos_listed_name (d, flist[i]);
+ 
+           std::size_t pos = fname.rfind ('.');
+ 
+@@ -1585,7 +1607,7 @@ load_path::dir_info::get_file_list (const std::string& d)
+ 
+   for (octave_idx_type i = 0; i < len; i++)
+     {
+-      std::string fname = flist[i];
++      std::string fname = riscos_listed_name (d, flist[i]);
+ 
+       std::string full_name = sys::file_ops::concat (d, fname);
+ 
+@@ -2462,7 +2484,7 @@ genpath (const std::string& dirname, const string_vector& skip)
+ 
+   for (octave_idx_type i = 0; i < len; i++)
+     {
+-      std::string elt = dirlist[i];
++      std::string elt = riscos_listed_name (dirname, dirlist[i]);
+ 
+       bool skip_p = (elt == "." || elt == ".." || elt[0] == '@'
+                      || elt[0] == '+');
+-- 
+2.43.0
+

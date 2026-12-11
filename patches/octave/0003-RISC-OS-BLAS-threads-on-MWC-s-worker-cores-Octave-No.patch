@@ -1,0 +1,77 @@
+From 4054360a6c5ca9cfb6c17c587611d1f4d663c26d Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:42:45 +0200
+Subject: [PATCH 03/44] RISC OS: BLAS threads on MWC's worker cores
+ (Octave$NoMWC, Octave$Threads)
+---
+ src/main-cli.cc | 47 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/src/main-cli.cc b/src/main-cli.cc
+index 3493884..885a593 100644
+--- a/src/main-cli.cc
++++ b/src/main-cli.cc
+@@ -53,6 +53,49 @@
+ #include "octave-build-info.h"
+ #include "sysdep.h"
+ 
++#if defined (__riscos)
++#  include <unistd.h>
++
++// RISC OS port: put the BLAS threads on MWC's worker cores.
++// MWC_Info's workers + 1 threads when the MWC module is loaded (UnixLib's
++// sysconf counts them once the program opts in); one thread without it,
++// since extra threads time-sliced on core 0 only slow BLAS down.
++// Octave$NoMWC (any value) stays off MWC; Octave$Threads (1-8) overrides
++// the count.  Both are weak, so the program also runs without them.
++
++extern "C" int pthread_mwc_default_np (int) __attribute__ ((weak));
++extern "C" void openblas_set_num_threads (int) __attribute__ ((weak));
++
++static void
++riscos_use_cores ()
++{
++  long n = 1;
++
++  if (! std::getenv ("Octave$NoMWC") && pthread_mwc_default_np
++      && pthread_mwc_default_np (1) == 0)
++    {
++      // Through a volatile pointer: UnixLib before 5.0.3.13-rc42
++      // declared sysconf const, and its answer changes at the opt-in.
++      long (*volatile sc) (int) = sysconf;
++      n = sc (_SC_NPROCESSORS_ONLN);
++    }
++
++  const char *t = std::getenv ("Octave$Threads");
++  if (t)
++    {
++      char *end;
++      long v = std::strtol (t, &end, 10);
++      if (end != t && *end == '\0' && v >= 1 && v <= 8)
++        n = v;
++    }
++
++  if (n < 1)
++    n = 1;
++  if (openblas_set_num_threads)
++    openblas_set_num_threads (static_cast<int> (n));
++}
++#endif
++
+ static void
+ check_hg_versions ()
+ {
+@@ -143,6 +186,10 @@ main (int argc, char **argv)
+ 
+   octave_block_async_signals ();
+ 
++#if defined (__riscos)
++  riscos_use_cores ();
++#endif
++
+   octave::sys::env::set_program_name (argv[0]);
+ 
+   octave::cli_application app (argc, argv);
+-- 
+2.43.0
+

@@ -1,0 +1,45 @@
+From dca2461cb78761e60a81910bc7709bb14a51db52 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 10:21:24 +0200
+Subject: [PATCH 25/44] unpack (RISC OS): temporary .tar next to the .tar.gz,
+ not in /tmp; an open archive reports type &1000
+---
+ scripts/miscellaneous/unpack.m | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/scripts/miscellaneous/unpack.m b/scripts/miscellaneous/unpack.m
+index be92e30..189f65d 100644
+--- a/scripts/miscellaneous/unpack.m
++++ b/scripts/miscellaneous/unpack.m
+@@ -368,7 +368,16 @@ function filelist = riscos_unpack (file, dir, ext)
+       filelist = {out};
+ 
+     case {"targz", "tgz"}
+-      tmp = [tempname() ".tar"];
++      ## Not in /tmp (<Wimp$ScrapDir>): SparkFS showed an archive there as
++      ## an empty folder.  Next to the .tar.gz, or else in DIR.
++      [srcdir, name] = fileparts (file);
++      tmp = [tempname(srcdir, ["unpack-" name "-"]) ".tar"];
++      [fid, ~] = fopen (tmp, "w");
++      if (fid < 0)
++        tmp = [tempname(dir, ["unpack-" name "-"]) ".tar"];
++      else
++        fclose (fid);
++      endif
+       unwind_protect
+         __riscos_gunzip__ (file, tmp);
+         filelist = riscos_unpack_archive (tmp, dir, "tar");
+@@ -388,7 +397,9 @@ function filelist = riscos_unpack_archive (file, dir, ext)
+ 
+   ## SparkFS recognises an archive by its RISC OS filetype.
+   types = struct ("zip", 0xDDC, "tar", 0xC46);
+-  if (__riscos_filetype__ (file) != types.(ext))
++  ## (&1000: SparkFS has it open already, so RISC OS reports a directory.)
++  ftype = __riscos_filetype__ (file);
++  if (ftype != types.(ext) && ftype != 0x1000)
+     __riscos_filetype__ (file, types.(ext));
+   endif
+ 
+-- 
+2.43.0
+

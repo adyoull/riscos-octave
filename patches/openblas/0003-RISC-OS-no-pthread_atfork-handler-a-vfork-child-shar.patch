@@ -1,0 +1,48 @@
+From 15e5aa38f50b40ee0a29fb9678fd345bb6be12e7 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:41:26 +0200
+Subject: [PATCH 3/3] RISC OS: no pthread_atfork handler (a vfork child shares
+ no threads; joining MWC workers in fork's prepare step aborts)
+---
+ driver/others/memory.c        | 4 ++--
+ driver/others/memory_qalloc.c | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/driver/others/memory.c b/driver/others/memory.c
+index c3043cd..e87b1dc 100644
+--- a/driver/others/memory.c
++++ b/driver/others/memory.c
+@@ -453,7 +453,7 @@ void openblas_fork_handler(void)
+   //   http://gcc.gnu.org/bugzilla/show_bug.cgi?id=60035
+   // In the mean time build with USE_OPENMP=0 or link against another
+   // implementation of OpenMP.
+-#if !((defined(OS_WINDOWS) && !defined(OS_CYGWIN_NT)) || defined(OS_ANDROID)) && defined(SMP_SERVER)
++#if !((defined(OS_WINDOWS) && !defined(OS_CYGWIN_NT)) || defined(OS_ANDROID) || defined(OS_RISCOS)) && defined(SMP_SERVER)
+   int err;
+   err = pthread_atfork ((void (*)(void)) BLASFUNC(blas_thread_shutdown), NULL, blas_memory_init);
+   if(err != 0)
+@@ -2043,7 +2043,7 @@ void openblas_fork_handler(void)
+   //   http://gcc.gnu.org/bugzilla/show_bug.cgi?id=60035
+   // In the mean time build with USE_OPENMP=0 or link against another
+   // implementation of OpenMP.
+-#if !((defined(OS_WINDOWS) && !defined(OS_CYGWIN_NT)) || defined(OS_ANDROID)) && defined(SMP_SERVER)
++#if !((defined(OS_WINDOWS) && !defined(OS_CYGWIN_NT)) || defined(OS_ANDROID) || defined(OS_RISCOS)) && defined(SMP_SERVER)
+   int err;
+   err = pthread_atfork ((void (*)(void)) BLASFUNC(blas_thread_shutdown), NULL, NULL);
+   if(err != 0)
+diff --git a/driver/others/memory_qalloc.c b/driver/others/memory_qalloc.c
+index eea897a..b283d2c 100644
+--- a/driver/others/memory_qalloc.c
++++ b/driver/others/memory_qalloc.c
+@@ -297,7 +297,7 @@ void openblas_fork_handler(void)
+   //   http://gcc.gnu.org/bugzilla/show_bug.cgi?id=60035
+   // In the mean time build with USE_OPENMP=0 or link against another
+   // implementation of OpenMP.
+-#if !((defined(OS_WINDOWS) && !defined(OS_CYGWIN_NT)) || defined(OS_ANDROID)) && defined(SMP_SERVER)
++#if !((defined(OS_WINDOWS) && !defined(OS_CYGWIN_NT)) || defined(OS_ANDROID) || defined(OS_RISCOS)) && defined(SMP_SERVER)
+   int err;
+   err = pthread_atfork ((void (*)(void)) BLASFUNC(blas_thread_shutdown), NULL, NULL);
+   if(err != 0)
+-- 
+2.43.0
+

@@ -1,0 +1,841 @@
+From fb4874b2ca880af1301127e5c9eb02793e8e2f8f Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:18:32 +0200
+Subject: [PATCH 39/44] RISC OS: toolbars on the console and figure windows
+
+A button bar along the top of the console (New, Files, Workspace,
+History, Help, Clear, Stop, Parent and a folder field) and of each
+figure (Rotate, Zoom, Pan, Reset view, Grid, Save PNG), as Qt's main
+and figure toolbars.  The bars are nested child windows (not panes: a
+pane's input focus goes to its parent, which left the field's caret
+nowhere); the console text and the figure canvas start below them.
+
+Also: the caret check after each poll and octave_stdout.flush after
+figure-menu actions (from build 85).  Built with UnixLib rc60; gnulib's
+fdopendir object is deleted from liboctave.a and libgnu.a before
+linking until the next configure.
+---
+ libinterp/corefcn/riscos-desktop.cc |  77 ++++++++
+ libinterp/corefcn/riscos-toolkit.cc | 153 +++++++++++++--
+ liboctave/util/riscos-wimp.cc       | 289 ++++++++++++++++++++++++++--
+ liboctave/util/riscos-wimp.h        |  28 +++
+ 4 files changed, 514 insertions(+), 33 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index ea17edd..222bf95 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -23,6 +23,7 @@
+ 
+ #include "file-ops.h"
+ #include "lo-sysdep.h"
++#include "oct-sysdep.h"
+ #include "oct-env.h"
+ #include "riscos-filer.h"
+ #include "riscos-wimp.h"
+@@ -266,6 +267,80 @@ public:
+ 
+     m_dir = sys::env::get_current_directory ();
+     riscos_filer::set_directory (m_dir);
++    make_console_toolbar ();
++  }
++
++  // The console's button bar, like the Qt main window's toolbar: the
++  // things used most, one click away.
++  enum { TB_NEW, TB_FILES, TB_WORKSPACE, TB_HISTORY, TB_HELP, TB_CLEAR,
++         TB_STOP, TB_PARENT, TB_FOLDER };
++
++  void make_console_toolbar ()
++  {
++    std::vector<riscos_wimp::tool_item> t (9);
++    t[TB_NEW].label = "New";
++    t[TB_FILES].label = "Files";
++    t[TB_WORKSPACE].label = "Workspace";
++    t[TB_HISTORY].label = "History";
++    t[TB_HELP].label = "Help";
++    t[TB_CLEAR].label = "Clear";
++    t[TB_CLEAR].gap_before = true;
++    t[TB_STOP].label = "Stop";
++    t[TB_PARENT].label = "Parent";
++    t[TB_PARENT].gap_before = true;
++    t[TB_FOLDER].field = true;
++    t[TB_FOLDER].field_chars = 18;
++    int con = riscos_wimp::console_handle ();
++    if (riscos_wimp::create_toolbar (con, t,
++                                     [this] (int i, const std::string& w)
++                                     { console_tool (i, w); }) > 0)
++      {
++        riscos_wimp::toolbar_set_text (con, TB_FOLDER, ro_name (m_dir));
++        riscos_wimp::show_console ();          // re-lay the text below it
++      }
++  }
++
++  void console_tool (int i, const std::string& w)
++  {
++    bool idle = riscos_wimp::reading ();
++    switch (i)
++      {
++      case TB_NEW:
++        {
++          // An empty script, as Qt's New script (edit alone would put
++          // Octave's copyright template in it).
++          std::string n = new_script_name ();
++          std::ofstream f (sys::file_ops::concat (m_dir, n).c_str ());
++          f.close ();
++          run ("edit " + quote (n));
++        }
++        break;
++      case TB_FILES: show_file_browser (); break;
++      case TB_WORKSPACE:
++        if (idle) show_workspace (); else run ("workspace");
++        break;
++      case TB_HISTORY:
++        if (idle) show_command_history (); else run ("commandhistory");
++        break;
++      case TB_HELP: run ("doc"); break;
++      case TB_CLEAR: run ("clc"); break;
++      case TB_STOP: riscos_wimp::interrupt_running (); break;
++      case TB_PARENT: run ("cd .."); break;
++      case TB_FOLDER: if (! w.empty ()) run ("cd " + quote (unix_name (w))); break;
++      }
++  }
++
++  // untitled.m, untitled2.m ... in the current folder: the first not there.
++  std::string new_script_name ()
++  {
++    for (int k = 1; k < 1000; k++)
++      {
++        std::string n = k == 1 ? "untitled.m"
++                               : "untitled" + std::to_string (k) + ".m";
++        if (! sys::file_exists (sys::file_ops::concat (m_dir, n)))
++          return n;
++      }
++    return "untitled.m";
+   }
+ 
+   // ---- interpreter_events ----
+@@ -385,6 +460,8 @@ public:
+   {
+     m_dir = dir;
+     riscos_filer::set_directory (dir);
++    riscos_wimp::toolbar_set_text (riscos_wimp::console_handle (), TB_FOLDER,
++                                   ro_name (dir));
+   }
+ 
+   void file_remove (const std::string&, const std::string&) { }
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index e31930b..7b912c3 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -255,9 +255,18 @@ struct fig_window
+   int area[4] = { 0, 0, 0, 0 };      // wanted visible area (OS units)
+   bool have_area = false;
+   char title[80] = "";
++  int bar = 0;                       // toolbar height, OS units (0: none)
+ };
+ 
++// Figure pixels the toolbar takes from the top of the window.
++static int
++bar_pixels (const fig_window& fw)
++{
++  return fw.bar / riscos_wimp::y_os_per_pixel ();
++}
++
+ static std::map<double, fig_window> s_figs;
++static const int k_fig_bar = 52;     // riscos_wimp toolbars are this tall
+ static std::vector<double> s_close_queue;
+ static bool s_setting_position = false;
+ static bool s_idle_added = false;
+@@ -287,7 +296,7 @@ figure_title (const figure::properties& fp, double h, char *buf,
+ // Figure position (pixels, from the bottom left of the screen) to the
+ // window's visible area in OS units.
+ static void
+-visible_area (const figure::properties& fp, int area[4])
++visible_area (const figure::properties& fp, int area[4], int bar = 0)
+ {
+   Matrix pos = fp.get_boundingbox (true);   // x, y from the top left
+   Matrix scr = fp.get_boundingbox (false);
+@@ -304,7 +313,7 @@ visible_area (const figure::properties& fp, int area[4])
+   area[0] = x * xo;
+   area[1] = y * yo;
+   area[2] = (x + w) * xo;
+-  area[3] = (y + h) * yo;
++  area[3] = (y + h) * yo + bar;              // the toolbar is above the canvas
+ }
+ 
+ static void draw_window (double h, fig_window& fw);
+@@ -326,7 +335,7 @@ to_pixels (const fig_window& fw, int sx, int sy, double& px, double& py)
+   if (_swix (Wimp_GetWindowState, _INR (1, 2), st, 0))
+     return false;
+   px = static_cast<double> (sx - st[1]) / riscos_wimp::x_os_per_pixel ();
+-  py = static_cast<double> (st[4] - sy) / riscos_wimp::y_os_per_pixel ();
++  py = static_cast<double> (st[4] - fw.bar - sy) / riscos_wimp::y_os_per_pixel ();
+   return true;
+ }
+ 
+@@ -442,6 +451,8 @@ zoom_at (double h, double px, double py, double factor)
+   redraw_now (h);
+ }
+ 
++static void show_mode (double h);
++
+ static void
+ set_mouse_mode (double h, const std::string& mode)
+ {
+@@ -449,6 +460,7 @@ set_mouse_mode (double h, const std::string& mode)
+   graphics_object fig = gh_mgr.get_object (graphics_handle (h));
+   if (fig)
+     fig.set ("__mouse_mode__", mode);
++  show_mode (h);
+ }
+ 
+ // Run an Octave function quietly between commands (menu actions).
+@@ -474,6 +486,111 @@ later (const std::function<void (interpreter&)>& f)
+     });
+ }
+ 
++// The figure's button bar, as Qt's figure toolbar.
++enum { FB_ROTATE, FB_ZOOM, FB_PAN, FB_RESET, FB_GRID, FB_SAVE };
++
++static void
++show_mode (double h)
++{
++  auto it = s_figs.find (h);
++  if (it == s_figs.end () || ! it->second.bar)
++    return;
++  std::string mode = mouse_mode (h);
++  int win = it->second.handle;
++  riscos_wimp::toolbar_select (win, FB_ROTATE, mode == "rotate");
++  riscos_wimp::toolbar_select (win, FB_ZOOM, mode == "zoom");
++  riscos_wimp::toolbar_select (win, FB_PAN, mode == "pan");
++}
++
++static graphics_object
++current_axes (double h)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (fig)
++    {
++      octave_value ca = fig.get ("currentaxes");
++      if (ca.is_defined () && ! ca.isempty ())
++        return gh_mgr.get_object (graphics_handle (ca.double_value ()));
++    }
++  return graphics_object ();
++}
++
++static void
++reset_view (double hax)
++{
++  later ([hax] (interpreter& interp)
++    {
++      gh_manager& gm = __get_gh_manager__ ();
++      graphics_object a = gm.get_object (graphics_handle (hax));
++      if (a && is_3d (a))
++        interp.feval ("view", ovl (hax, 3));
++      interp.feval ("axis", ovl (hax, "auto"));
++    });
++}
++
++static void
++save_png (double h, const std::string& w)
++{
++  later ([h, w] (interpreter& interp)
++    {
++      interp.feval ("print", ovl (h, "-dpng", w));
++      octave_stdout << "Figure " << h << " saved as " << w << "\n";
++    });
++}
++
++static void
++figure_tool (double h, int i, const std::string& w)
++{
++  std::string mode = mouse_mode (h);
++  graphics_object ax = current_axes (h);
++  double hax = ax ? ax.get_handle ().value () : 0;
++  switch (i)
++    {
++    case FB_ROTATE: set_mouse_mode (h, mode == "rotate" ? "none" : "rotate"); break;
++    case FB_ZOOM: set_mouse_mode (h, mode == "zoom" ? "none" : "zoom"); break;
++    case FB_PAN: set_mouse_mode (h, mode == "pan" ? "none" : "pan"); break;
++    case FB_RESET: if (ax) reset_view (hax); break;
++    case FB_GRID:
++      if (ax)
++        {
++          bool grid = ax.get ("xgrid").string_value () == "on";
++          later ([hax, grid] (interpreter& interp)
++            { interp.feval ("grid", ovl (hax, grid ? "off" : "on")); });
++        }
++      break;
++    case FB_SAVE:
++      {
++        // Save the figure as a PNG in the current folder: figureN.png.
++        char name[40];
++        std::snprintf (name, sizeof (name), "figure%d.png", static_cast<int> (h));
++        save_png (h, w.empty () ? std::string (name) : w);
++      }
++      break;
++    }
++}
++
++static int
++make_figure_toolbar (double h, int win)
++{
++  std::vector<riscos_wimp::tool_item> t (6);
++  t[FB_ROTATE].label = "Rotate";
++  t[FB_ROTATE].toggle = true;
++  t[FB_ZOOM].label = "Zoom";
++  t[FB_ZOOM].toggle = true;
++  t[FB_PAN].label = "Pan";
++  t[FB_PAN].toggle = true;
++  t[FB_RESET].label = "Reset view";
++  t[FB_RESET].gap_before = true;
++  t[FB_GRID].label = "Grid";
++  t[FB_SAVE].label = "Save PNG";
++  t[FB_SAVE].gap_before = true;
++  int bar = riscos_wimp::create_toolbar (win, t,
++                                         [h] (int i, const std::string& w)
++                                         { figure_tool (h, i, w); });
++  return bar;
++}
++
+ static void
+ figure_menu (double h, int sx, int sy)
+ {
+@@ -531,16 +648,7 @@ figure_menu (double h, int sx, int sy)
+         case 0: set_mouse_mode (h, mode == "rotate" ? "none" : "rotate"); break;
+         case 1: set_mouse_mode (h, mode == "zoom" ? "none" : "zoom"); break;
+         case 2: set_mouse_mode (h, mode == "pan" ? "none" : "pan"); break;
+-        case 3:
+-          later ([hax] (interpreter& interp)
+-            {
+-              gh_manager& gm = __get_gh_manager__ ();
+-              graphics_object a = gm.get_object (graphics_handle (hax));
+-              if (a && is_3d (a))
+-                interp.feval ("view", ovl (hax, 3));
+-              interp.feval ("axis", ovl (hax, "auto"));
+-            });
+-          break;
++        case 3: reset_view (hax); break;
+         case 4:
+           later ([hax, grid] (interpreter& interp)
+             { interp.feval ("grid", ovl (hax, grid ? "off" : "on")); });
+@@ -551,11 +659,7 @@ figure_menu (double h, int sx, int sy)
+           break;
+         case 6:
+           if (p.size () > 1 && ! w.empty ())
+-            later ([h, w] (interpreter& interp)
+-              {
+-                interp.feval ("print", ovl (h, "-dpng", w));
+-                octave_stdout << "Figure " << h << " saved as " << w << "\n";
+-              });
++            save_png (h, w);
+           break;
+         case 7:
+           s_close_queue.push_back (h);
+@@ -674,7 +778,8 @@ window_event (double h, int reason, int *block)
+         int xo = riscos_wimp::x_os_per_pixel ();
+         int yo = riscos_wimp::y_os_per_pixel ();
+         int w = (block[3] - block[1]) / xo;
+-        int hh = (block[4] - block[2]) / yo;
++        riscos_wimp::open_toolbar (fw.handle);
++        int hh = (block[4] - block[2] - fw.bar) / yo;
+         int x = block[1] / xo + 1;          // Octave positions start at 1
+         int y = block[2] / yo + 1;
+         if (w != fw.drawn_w || hh != fw.drawn_h)
+@@ -724,7 +829,7 @@ create_window (double h, const figure::properties& fp)
+   figure_title (fp, h, fw.title, sizeof (fw.title));
+ 
+   int area[4];
+-  visible_area (fp, area);
++  visible_area (fp, area, k_fig_bar);
+ 
+   int def[22];
+   std::memset (def, 0, sizeof (def));
+@@ -753,6 +858,7 @@ create_window (double h, const figure::properties& fp)
+     }
+ 
+   fw.surface = riscos_egl::instance ().window_surface (fw.handle);
++  fw.bar = make_figure_toolbar (h, fw.handle);
+ 
+   riscos_wimp::add_window (fw.handle, [h] (int reason, int *block)
+                            { return window_event (h, reason, block); });
+@@ -776,6 +882,7 @@ open_window (fig_window& fw, bool front)
+   if (front)
+     blk[7] = -1;
+   _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++  riscos_wimp::open_toolbar (fw.handle);
+   fw.open = true;
+ }
+ 
+@@ -801,6 +908,7 @@ destroy_window (double h)
+   riscos_egl::instance ().destroy (fw.surface);
+   if (fw.handle)
+     {
++      riscos_wimp::destroy_toolbar (fw.handle);
+       riscos_wimp::remove_window (fw.handle);
+       int blk[1] = { fw.handle };
+       _swix (Wimp_DeleteWindow, _IN (1), blk);
+@@ -819,10 +927,12 @@ draw_window (double h, fig_window& fw)
+   if (! fig)
+     return;
+ 
++  show_mode (h);                               // rotate3d etc. may have changed it
+   riscos_egl& egl = riscos_egl::instance ();
+   egl.make_current (fw.surface);
+   int w = 0, hh = 0;
+   egl.size (fw.surface, w, hh);
++  hh -= bar_pixels (fw);                       // the toolbar covers the top
+   if (w < 1 || hh < 1)
+     return;
+ 
+@@ -840,6 +950,7 @@ draw_window (double h, fig_window& fw)
+ 
+       int w2 = 0, h2 = 0;
+       egl.size (fw.surface, w2, h2);
++      h2 -= bar_pixels (fw);
+       fw.dirty = (w2 != w || h2 != hh);
+       fw.drawn_w = w2;
+       fw.drawn_h = h2;
+@@ -1017,7 +1128,7 @@ public:
+     else if (id == figure::properties::ID_POSITION && ! s_setting_position)
+       {
+         int area[4];
+-        visible_area (fp, area);
++        visible_area (fp, area, fw.bar);
+         int blk[10];
+         blk[0] = fw.handle;
+         _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 882d587..84c1c31 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -75,6 +75,7 @@ static int s_console = 0;           // console window handle
+ static int s_font = 0;              // Corpus.Medium
+ static int s_cw = 16;               // character width, OS units
+ static int s_lh = 36;               // line height, OS units
++static int s_top = 0;               // console toolbar height (text starts below it)
+ static int s_desc = 9;              // baseline above the line's bottom
+ static const int s_margin = 8;
+ static int s_xeig = 1, s_yeig = 1;
+@@ -512,7 +513,7 @@ console_pos (int x, int y, int& line, int& col)
+   st[0] = s_console;
+   _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
+   int ox = st[1] - st[5];
+-  int oy = st[4] - st[6];
++  int oy = st[4] - st[6] - s_top;
+   line = (oy - y) / s_lh;
+   if (line < 0)
+     line = 0;
+@@ -568,7 +569,7 @@ console_redraw (int *block)
+   while (more != 0)
+     {
+       int ox = block[1] - block[5];        // work area origin on screen
+-      int oy = block[4] - block[6];
++      int oy = block[4] - block[6] - s_top;   // text starts below the toolbar
+       int clip_y0 = block[8], clip_y1 = block[10];
+ 
+       // lines are numbered from the top; line i spans work y
+@@ -603,7 +604,7 @@ console_refresh (bool scroll_to_end)
+   blk[0] = s_console;
+   _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
+   int vis_h = blk[4] - blk[2];
+-  int height = n * s_lh + 2 * s_margin;
++  int height = s_top + n * s_lh + 2 * s_margin;
+   if (height < vis_h)
+     height = vis_h;
+ 
+@@ -623,7 +624,7 @@ console_refresh (bool scroll_to_end)
+   if (from > n - 1)
+     from = 0;
+   _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -height - s_lh,
+-         4096, -from * s_lh);
++         4096, -s_top - from * s_lh);
+   s_shown_lines = n;
+ 
+   if (scroll_to_end && (blk[8] & (1 << 16)))   // window open
+@@ -647,7 +648,7 @@ console_refresh (bool scroll_to_end)
+     {
+       int col = static_cast<int> (s_partial.size () + s_cursor);
+       int x = s_margin + col * s_cw;
+-      int y = -n * s_lh + s_desc - s_desc;
++      int y = -s_top - n * s_lh;
+       _swix (Wimp_SetCaretPosition, _INR (0, 5), s_console, -1, x, y,
+              s_lh, -1);
+     }
+@@ -725,6 +726,7 @@ open_console ()
+   _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
+   blk[7] = -1;                                 // to the front
+   _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++  open_toolbar (s_console);
+   console_refresh (true);
+ }
+ 
+@@ -893,8 +895,8 @@ key_pressed (int key)
+     {
+       // the current line is the last one
+       int n = total_lines ();
+-      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -n * s_lh - s_lh,
+-             4096, -(n - 1) * s_lh);
++      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0,
++             -s_top - n * s_lh - s_lh, 4096, -s_top - (n - 1) * s_lh);
+       console_refresh (true);
+     }
+   else
+@@ -1013,8 +1015,8 @@ data_load (int *blk)
+       s_cursor += q.size ();
+       console_refresh (true);
+       int n = total_lines ();
+-      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -n * s_lh - s_lh,
+-             4096, -(n - 1) * s_lh);
++      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0,
++             -s_top - n * s_lh - s_lh, 4096, -s_top - (n - 1) * s_lh);
+     }
+ 
+   open_console ();
+@@ -1037,8 +1039,13 @@ poll_once (bool block_wait)
+   if (s_dbg && s_dbg_events < 300 && reason != 0)
+     {
+       s_dbg_events++;
+-      dbg ("poll %d: reason %d, word0 %d (console %d)", s_dbg_events, reason,
+-           blk[0], s_console);
++      dbg ("poll %d: reason %d, block %d %d %d %d %d %d %d (console %d)",
++           s_dbg_events, reason, blk[0], blk[1], blk[2], blk[3], blk[4],
++           blk[5], blk[6], s_console);
++      int cb[6];
++      if (! _swix (Wimp_GetCaretPosition, _IN (1), cb))
++        dbg ("  caret: window %d icon %d x %d y %d h %d index %d",
++             cb[0], cb[1], cb[2], cb[3], cb[4], cb[5]);
+     }
+ 
+   // A window following the pointer (track_drag).
+@@ -1100,6 +1107,7 @@ poll_once (bool block_wait)
+             else if (reason == 2)
+               {
+                 _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++                open_toolbar (s_console);
+                 console_refresh (false);
+               }
+             else
+@@ -1510,7 +1518,7 @@ read_line (const std::string& prompt, bool& eof)
+       if (! _swix (Wimp_GetCaretPosition, _IN (1), cb) && cb[0] == s_console)
+         {
+           int n = total_lines ();
+-          int want_y = -n * s_lh;
++          int want_y = -s_top - n * s_lh;
+           int want_x = s_margin + static_cast<int> (s_partial.size () + s_cursor) * s_cw;
+           if (cb[3] != want_y || cb[2] != want_x)
+             console_refresh (false);
+@@ -1860,6 +1868,256 @@ open_menu (const std::string& title, const std::vector<menu_item>& items,
+   _swix (Wimp_CreateMenu, _INR (1, 3), s_built.root->data (), x, y);
+ }
+ 
++// ---------------------------------------------------------------------
++// Toolbars
++
++struct toolbar
++{
++  int handle = 0;                    // the bar's own window
++  int height = 52;
++  int shown_w = 0;                   // parent width the field was fitted to
++  int field_x0 = 0;                  // the last item, if a field: its left
++  int field_icon = -1;
++  std::vector<tool_item> items;
++  std::vector<int> icons;            // icon handle of each item
++  std::deque<std::vector<char>> buffers;
++  tool_handler handler;
++};
++
++static std::map<int, toolbar *> s_toolbars;        // by parent window
++static std::map<int, int> s_toolbar_parent;        // bar window -> parent
++
++static bool
++toolbar_event (int bar, int reason, int *block)
++{
++  auto pit = s_toolbar_parent.find (bar);
++  if (pit == s_toolbar_parent.end ())
++    return false;
++  toolbar& tb = *s_toolbars[pit->second];
++  switch (reason)
++    {
++    case 1:                                    // the Wimp draws the icons
++      {
++        _kernel_swi_regs r;
++        r.r[1] = reinterpret_cast<int> (block);
++        int more = _kernel_swi (Wimp_RedrawWindow, &r, &r) ? 0 : r.r[0];
++        while (more != 0)
++          {
++            r.r[1] = reinterpret_cast<int> (block);
++            more = _kernel_swi (Wimp_GetRectangle, &r, &r) ? 0 : r.r[0];
++          }
++      }
++      return true;
++    case 6:                                    // Mouse_Click on an icon
++      for (std::size_t k = 0; k < tb.icons.size (); k++)
++        if (tb.icons[k] == block[4] && ! tb.items[k].field && tb.handler)
++          {
++            if (block[2] & 2)
++              return true;                     // Menu: nothing
++            tb.handler (static_cast<int> (k), "");
++            return true;
++          }
++      return true;
++    case 8:                                    // Key_Pressed in a field
++      if (block[6] == 13)
++        {
++          for (std::size_t k = 0; k < tb.icons.size (); k++)
++            if (tb.icons[k] == block[1] && tb.items[k].field && tb.handler)
++              {
++                std::string text = tb.buffers[2 * k].data ();   // [text, validation] pairs
++                tb.handler (static_cast<int> (k), text);
++                if (pit->second == s_console)
++                  console_refresh (true);      // caret back to the prompt
++                return true;
++              }
++        }
++      return false;                            // others to Wimp_ProcessKey
++    case 2:                                    // Open_Window_Request
++      open_toolbar (pit->second);              // always nested in its parent
++      return true;
++    default:
++      return false;
++    }
++}
++
++int
++create_toolbar (int parent, const std::vector<tool_item>& items,
++                const tool_handler& h)
++{
++  if (! s_active || s_toolbars.count (parent))
++    return 0;
++  toolbar *tb = new toolbar;
++  tb->items = items;
++  tb->handler = h;
++
++  // Lay the buttons out left to right.
++  int x = 8, bh = 44, y1 = -4, y0 = y1 - bh;
++  std::vector<int> x0s, x1s;
++  for (auto& it : items)
++    {
++      if (it.gap_before)
++        x += 24;
++      int w = it.field ? it.field_chars * 16 + 24
++                       : static_cast<int> (it.label.size ()) * 16 + 32;
++      x0s.push_back (x);
++      x1s.push_back (x + w);
++      x += w + 8;
++    }
++  int width = x + 8;
++
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[0] = 0; def[1] = 0; def[2] = width; def[3] = tb->height;
++  def[6] = -1;
++  // New format, auto-redraw, no furniture.  Not a pane (bit 5): a pane's
++  // input focus goes to its tool window, and a click in the field then
++  // left the caret nowhere.  As a nested child it needs no pane flag.
++  def[7] = static_cast<int> (0x80000010u);
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 0xFF; col[1] = 2; col[2] = 7; col[3] = 1;   // no title; grey (1)
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -tb->height; def[12] = std::max (width, 8192); def[13] = 0;
++  def[14] = 0;
++  def[15] = 0;
++  def[16] = 1;
++  def[17] = 0;
++  def[21] = 0;
++  if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &tb->handle))
++    {
++      delete tb;
++      return 0;
++    }
++
++  for (std::size_t k = 0; k < items.size (); k++)
++    {
++      const tool_item& it = items[k];
++      std::string text = it.field ? "" : it.label;
++      std::size_t cap = it.field ? 256 : text.size () + 1;
++      tb->buffers.emplace_back (std::max (cap, text.size () + 1), '\0');
++      std::vector<char>& buf = tb->buffers.back ();
++      std::memcpy (buf.data (), text.c_str (), text.size ());
++      const char *valid = it.field ? "R7;Pptr_write" : "R5";
++      tb->buffers.emplace_back (valid, valid + std::strlen (valid) + 1);
++      std::vector<char>& vbuf = tb->buffers.back ();
++      int ib[9];
++      ib[0] = tb->handle;
++      ib[1] = x0s[k]; ib[2] = y0; ib[3] = x1s[k]; ib[4] = y1;
++      // text, border, (centred), vcentred, filled, indirected; button type
++      // 3 (click) or 15 (writable); black on grey (1) or white (0).
++      ib[5] = it.field ? static_cast<int> (0x0700F335u)   // + right-justified
++                       : static_cast<int> (0x1700313Du);
++      ib[6] = reinterpret_cast<int> (buf.data ());
++      ib[7] = reinterpret_cast<int> (vbuf.data ());
++      ib[8] = static_cast<int> (buf.size ());
++      int icon = -1;
++      _swix (Wimp_CreateIcon, _IN (1) | _OUT (0), ib, &icon);
++      tb->icons.push_back (icon);
++    }
++  // tb->buffers holds [text, validation] pairs per item; the icons point
++  // into them, and a deque never moves its elements.
++
++  if (! items.empty () && items.back ().field)
++    {
++      tb->field_x0 = x0s.back ();
++      tb->field_icon = tb->icons.back ();
++    }
++  s_toolbars[parent] = tb;
++  s_toolbar_parent[tb->handle] = parent;
++  int bar = tb->handle;
++  add_window (bar, [bar] (int reason, int *block)
++              { return toolbar_event (bar, reason, block); });
++  if (parent == s_console)
++    s_top = tb->height;
++  return tb->height;
++}
++
++void
++open_toolbar (int parent)
++{
++  auto it = s_toolbars.find (parent);
++  if (it == s_toolbars.end ())
++    return;
++  int st[10];
++  st[0] = parent;
++  if (_swix (Wimp_GetWindowState, _INR (1, 2), st, 0) || ! (st[8] & (1 << 16)))
++    return;
++  int ob[8];
++  ob[0] = it->second->handle;
++  ob[1] = st[1]; ob[2] = st[4] - it->second->height;
++  ob[3] = st[3]; ob[4] = st[4];
++  ob[5] = 0; ob[6] = 0; ob[7] = -1;
++  // Left edge to the parent's visible left, right to its right, top and
++  // bottom to its top: the bar stays along the top as the window changes.
++  unsigned flags = (1u << 16) | (2u << 18) | (2u << 20) | (2u << 22);
++  _swix (Wimp_OpenWindow, _INR (1, 4), ob, 0x4B534154, parent, flags);
++
++  // A field at the end stretches to the right edge (or a minimum width).
++  toolbar& tb = *it->second;
++  int w = st[3] - st[1];
++  if (tb.field_icon >= 0 && w != tb.shown_w)
++    {
++      tb.shown_w = w;
++      int x1 = std::max (w - 8, tb.field_x0 + 160);
++      _swix (Wimp_ResizeIcon, _INR (0, 5), tb.handle, tb.field_icon,
++             tb.field_x0, -4 - 44, x1, -4);
++      _swix (Wimp_ForceRedraw, _INR (0, 4), tb.handle, 0, -tb.height,
++             8192, 0);
++    }
++}
++
++void
++destroy_toolbar (int parent)
++{
++  auto it = s_toolbars.find (parent);
++  if (it == s_toolbars.end ())
++    return;
++  toolbar *tb = it->second;
++  remove_window (tb->handle);
++  int blk[1] = { tb->handle };
++  _swix (Wimp_DeleteWindow, _IN (1), blk);
++  s_toolbar_parent.erase (tb->handle);
++  s_toolbars.erase (it);
++  delete tb;
++}
++
++void
++toolbar_select (int parent, int index, bool on)
++{
++  auto it = s_toolbars.find (parent);
++  if (it == s_toolbars.end () || index < 0
++      || index >= static_cast<int> (it->second->icons.size ()))
++    return;
++  int b[4] = { it->second->handle, it->second->icons[index],
++               on ? (1 << 21) : 0, 1 << 21 };
++  _swix (Wimp_SetIconState, _IN (1), b);
++}
++
++void
++toolbar_set_text (int parent, int index, const std::string& text)
++{
++  auto it = s_toolbars.find (parent);
++  if (it == s_toolbars.end () || index < 0
++      || index >= static_cast<int> (it->second->icons.size ()))
++    return;
++  std::vector<char>& buf = it->second->buffers[2 * index];
++  std::snprintf (buf.data (), buf.size (), "%s", text.c_str ());
++  int b[4] = { it->second->handle, it->second->icons[index], 0, 0 };
++  _swix (Wimp_SetIconState, _IN (1), b);       // redraw it
++}
++
++int
++console_handle ()
++{
++  return s_console;
++}
++
++void
++interrupt_running ()
++{
++  if (! s_reading)
++    interrupt ();
++}
++
+ void
+ set_console_menu (const text_menu_builder& build,
+                   const text_menu_action& act)
+@@ -2186,6 +2444,13 @@ void open_menu (const std::string&, const std::vector<menu_item>&, int, int,
+ void set_text_window_menu (int, const std::string&, const text_menu_builder&,
+                            const text_menu_action&) { }
+ void set_console_menu (const text_menu_builder&, const text_menu_action&) { }
++int create_toolbar (int, const std::vector<tool_item>&, const tool_handler&) { return 0; }
++void open_toolbar (int) { }
++void destroy_toolbar (int) { }
++void toolbar_select (int, int, bool) { }
++void toolbar_set_text (int, int, const std::string&) { }
++int console_handle () { return 0; }
++void interrupt_running () { }
+ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+ void show_console () { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index ea20457..9ee223b 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -133,6 +133,34 @@ extern OCTAVE_API void set_text_window_menu (int handle,
+                                              const text_menu_builder& build,
+                                              const text_menu_action& act);
+ 
++// Toolbars: a row of buttons (and optionally a writable field) along the
++// top of a window, as a nested child window that moves with it.  The
++// handler gets the item's index and, for a field, its text (on Return).
++struct tool_item
++{
++  std::string label;
++  bool toggle = false;               // shows selected (slabbed in) when on
++  bool field = false;                // a writable field instead of a button
++  int field_chars = 30;
++  bool gap_before = false;           // a little space before it
++};
++typedef std::function<void (int index, const std::string& text)> tool_handler;
++// Returns the bar's height in OS units (0 if it couldn't be made).
++extern OCTAVE_API int create_toolbar (int parent,
++                                      const std::vector<tool_item>& items,
++                                      const tool_handler& h);
++// Open (or re-open) the bar on its parent: call when the parent opens.
++extern OCTAVE_API void open_toolbar (int parent);
++// Before deleting the parent window.
++extern OCTAVE_API void destroy_toolbar (int parent);
++extern OCTAVE_API void toolbar_select (int parent, int index, bool on);
++extern OCTAVE_API void toolbar_set_text (int parent, int index,
++                                         const std::string& text);
++// The console window's handle (for its toolbar).
++extern OCTAVE_API int console_handle ();
++// Stop the running command, as Escape does (nothing while at the prompt).
++extern OCTAVE_API void interrupt_running ();
++
+ // The console's Menu-click menu.
+ extern OCTAVE_API void set_console_menu (const text_menu_builder& build,
+                                          const text_menu_action& act);
+-- 
+2.43.0
+

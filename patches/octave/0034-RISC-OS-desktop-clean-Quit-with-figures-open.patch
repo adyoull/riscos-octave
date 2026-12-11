@@ -1,0 +1,167 @@
+From 7af968b460ca4b898742811f924ee60f1f204ed9 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 20:22:20 +0200
+Subject: [PATCH 34/44] RISC OS desktop: clean Quit with figures open
+
+Restore std::cout/cerr buffers before Wimp_CloseDown and never destroy the
+console streambuf: the C++ runtime flushes cout after static destructors,
+which wrote into the destroyed console buffer and hung the desktop at exit.
+Close hooks destroy figure windows and end EGL before leaving the Wimp.
+---
+ libinterp/corefcn/riscos-toolkit.cc | 26 +++++++++++++++++++
+ liboctave/util/riscos-wimp.cc       | 39 ++++++++++++++++++++++++++---
+ liboctave/util/riscos-wimp.h        |  4 +++
+ 3 files changed, 66 insertions(+), 3 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 878a896..5a10325 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -166,6 +166,23 @@ public:
+     return v ? v : "";
+   }
+ 
++  // Before the task leaves the desktop: let go of everything.
++  void shut_down ()
++  {
++    if (m_dpy == EGL_NO_DISPLAY)
++      return;
++    eglMakeCurrent (m_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    if (m_surface != EGL_NO_SURFACE)
++      eglDestroySurface (m_dpy, m_surface);
++    m_surface = EGL_NO_SURFACE;
++    if (m_context != EGL_NO_CONTEXT)
++      eglDestroyContext (m_dpy, m_context);
++    m_context = EGL_NO_CONTEXT;
++    eglTerminate (m_dpy);
++    eglReleaseThread ();
++    m_dpy = EGL_NO_DISPLAY;
++  }
++
+ private:
+ 
+   riscos_egl () = default;
+@@ -564,6 +581,15 @@ public:
+     if (riscos_wimp::active () && ! s_idle_added)
+       {
+         riscos_wimp::add_idle (idle_work);
++        riscos_wimp::add_close_hook ([] ()
++          {
++            std::vector<double> hs;
++            for (auto& kv : s_figs)
++              hs.push_back (kv.first);
++            for (double h : hs)
++              destroy_window (h);
++            riscos_egl::instance ().shut_down ();
++          });
+         s_idle_added = true;
+       }
+   }
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index b0a7948..e81279b 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -450,7 +450,11 @@ protected:
+   }
+ };
+ 
+-static console_buf s_console_buf;
++// Never destroyed: std::cout is flushed again at the very end of exit,
++// after the static objects have gone.
++static console_buf& s_console_buf = *new console_buf;
++static std::streambuf *s_old_cout = nullptr;
++static std::streambuf *s_old_cerr = nullptr;
+ 
+ static void
+ open_console ()
+@@ -959,6 +963,14 @@ add_idle (const std::function<void ()>& f)
+   s_idle.push_back (f);
+ }
+ 
++static std::vector<std::function<void ()>> s_close_hooks;
++
++void
++add_close_hook (const std::function<void ()>& f)
++{
++  s_close_hooks.push_back (f);
++}
++
+ bool
+ active ()
+ {
+@@ -973,6 +985,16 @@ close_down ()
+   s_active = false;
+   set_timer (false);
+   dbg ("close_down");
++  for (auto& f : s_close_hooks)
++    {
++      try
++        {
++          f ();
++        }
++      catch (...)
++        { }
++    }
++  dbg ("close hooks done");
+   if (s_ticker_running)
+     {
+       s_ticker_stop = true;
+@@ -980,11 +1002,21 @@ close_down ()
+       s_ticker_running = false;
+     }
+   dbg ("ticker stopped");
++  // Output from here on goes to the log file (fd 1/2), not the console.
++  std::cout.flush ();
++  std::cerr.flush ();
++  if (s_old_cout)
++    std::cout.rdbuf (s_old_cout);
++  if (s_old_cerr)
++    std::cerr.rdbuf (s_old_cerr);
++  dbg ("streams restored");
+   if (s_font)
+     _swix (Font_LoseFont, _IN (0), s_font);
+   _swix (Wimp_CloseDown, _INR (0, 1), s_task, 0x4B534154);
++  dbg ("Wimp_CloseDown done");
+   std::fflush (stdout);
+   std::fflush (stderr);
++  dbg ("close_down end");
+ }
+ 
+ bool
+@@ -1044,8 +1076,8 @@ start (const std::string& name)
+   // Octave's output into the console; C output (fds 1 and 2) to a log.
+   std::cout.flush ();
+   std::cerr.flush ();
+-  std::cout.rdbuf (&s_console_buf);
+-  std::cerr.rdbuf (&s_console_buf);
++  s_old_cout = std::cout.rdbuf (&s_console_buf);
++  s_old_cerr = std::cerr.rdbuf (&s_console_buf);
+   s_out_name = "/<Wimp$ScrapDir>/OctaveLog";
+   int wfd = open (s_out_name.c_str (), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+   if (wfd >= 0)
+@@ -1081,6 +1113,7 @@ void poll_now () { }
+ void add_window (int, const window_handler&) { }
+ void remove_window (int) { }
+ void add_idle (const std::function<void ()>&) { }
++void add_close_hook (const std::function<void ()>&) { }
+ int x_os_per_pixel () { return 2; }
+ int y_os_per_pixel () { return 2; }
+ OCTAVE_END_NAMESPACE(riscos_wimp)
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index af6972b..d2feb89 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -68,6 +68,10 @@ extern OCTAVE_API void remove_window (int handle);
+ // interpreter may be called: draw figures, close figures.
+ extern OCTAVE_API void add_idle (const std::function<void ()>& f);
+ 
++// Work to do before the task leaves the desktop (close figure windows,
++// end EGL), while the Wimp calls still work.
++extern OCTAVE_API void add_close_hook (const std::function<void ()>& f);
++
+ // OS units per pixel (from the screen mode's eigen factors).
+ extern OCTAVE_API int x_os_per_pixel ();
+ extern OCTAVE_API int y_os_per_pixel ();
+-- 
+2.43.0
+

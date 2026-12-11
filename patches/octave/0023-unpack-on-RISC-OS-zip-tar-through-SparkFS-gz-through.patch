@@ -1,0 +1,112 @@
+From 66c273ee6db1e643ec10948de67dd2664348d1b5 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 10:15:34 +0200
+Subject: [PATCH 23/44] unpack: on RISC OS, zip/tar through SparkFS, gz through
+ zlib (no tar/gzip/unzip commands)
+---
+ scripts/miscellaneous/unpack.m | 82 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+
+diff --git a/scripts/miscellaneous/unpack.m b/scripts/miscellaneous/unpack.m
+index 70c5138..be92e30 100644
+--- a/scripts/miscellaneous/unpack.m
++++ b/scripts/miscellaneous/unpack.m
+@@ -241,6 +241,14 @@ function filelist = unpack (file, dir = [], filetype = "")
+     error ("unpack: %s: not a directory", dir);
+   endif
+ 
++  if (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++    ## RISC OS port: there are no tar, gzip or unzip commands.  Archives are
++    ## read through SparkFS (an image filing system, so an archive opens as
++    ## a folder) and .gz files are decompressed with zlib.
++    filelist = riscos_unpack (file, dir, lower (nodotext));
++    return;
++  endif
++
+   if (isfield (commandlist, lower (nodotext)))
+     [commandv, commandq, parsefcn, move] = deal (commandlist.(nodotext){:});
+     origdir = pwd ();
+@@ -345,6 +353,80 @@ function files = __parse_bzip2__ (output)
+ endfunction
+ 
+ 
++
++## RISC OS: unpack FILE (type EXT) into folder DIR without external tools.
++function filelist = riscos_unpack (file, dir, ext)
++
++  switch (ext)
++    case {"zip", "tar"}
++      filelist = riscos_unpack_archive (file, dir, ext);
++
++    case {"gz", "z"}
++      [~, name] = fileparts (file);
++      out = fullfile (dir, name);
++      __riscos_gunzip__ (file, out);
++      filelist = {out};
++
++    case {"targz", "tgz"}
++      tmp = [tempname() ".tar"];
++      unwind_protect
++        __riscos_gunzip__ (file, tmp);
++        filelist = riscos_unpack_archive (tmp, dir, "tar");
++      unwind_protect_cleanup
++        if (exist (tmp, "file"))
++          unlink (tmp);
++        endif
++      end_unwind_protect
++
++    otherwise
++      error ("unpack: %s files can't be unpacked on RISC OS yet", ext);
++  endswitch
++
++endfunction
++
++function filelist = riscos_unpack_archive (file, dir, ext)
++
++  ## SparkFS recognises an archive by its RISC OS filetype.
++  types = struct ("zip", 0xDDC, "tar", 0xC46);
++  if (__riscos_filetype__ (file) != types.(ext))
++    __riscos_filetype__ (file, types.(ext));
++  endif
++
++  old = __riscos_imagefs__ (true);
++  unwind_protect
++    if (! isfolder (file))
++      error (["unpack: SparkFS is needed to unpack %s on RISC OS: " ...
++              "run !SparkFS (it comes with RISC OS 5) and try again"], file);
++    endif
++    filelist = {};
++    lst = readdir (file);
++    lst = lst(! strcmp (lst, ".") & ! strcmp (lst, ".."));
++    for i = 1:numel (lst)
++      [st, msg] = copyfile (fullfile (file, lst{i}), dir);
++      if (! st)
++        error ("unpack: copying %s out of %s failed: %s", lst{i}, file, msg);
++      endif
++      filelist = [filelist; list_tree(fullfile (dir, lst{i}))];
++    endfor
++  unwind_protect_cleanup
++    __riscos_imagefs__ (old);
++  end_unwind_protect
++
++endfunction
++
++function files = list_tree (p)
++  if (isfolder (p))
++    files = {};
++    lst = readdir (p);
++    lst = lst(! strcmp (lst, ".") & ! strcmp (lst, ".."));
++    for i = 1:numel (lst)
++      files = [files; list_tree(fullfile (p, lst{i}))];
++    endfor
++  else
++    files = {p};
++  endif
++endfunction
++
+ %!testif HAVE_ZLIB
+ %! envvar = {"TMPDIR", "TMP"};
+ %! envdir = cellfun (@(x) getenv (x), envvar, "uniformoutput", false);
+-- 
+2.43.0
+

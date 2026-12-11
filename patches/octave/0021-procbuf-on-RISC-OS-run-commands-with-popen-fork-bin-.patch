@@ -1,0 +1,50 @@
+From ae9f93f4a5c9f406c42458275d25e31366fc39dc Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 00:31:56 +0200
+Subject: [PATCH 21/44] procbuf: on RISC OS run commands with popen (fork +
+ /bin/sh captured nothing)
+---
+ libinterp/corefcn/oct-procbuf.cc | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/libinterp/corefcn/oct-procbuf.cc b/libinterp/corefcn/oct-procbuf.cc
+index aba9e4d..283685e 100644
+--- a/libinterp/corefcn/oct-procbuf.cc
++++ b/libinterp/corefcn/oct-procbuf.cc
+@@ -61,11 +61,14 @@ OCTAVE_BEGIN_NAMESPACE(octave)
+ #if ! defined (SHELL_PATH)
+ #  define SHELL_PATH "/bin/sh"
+ #endif
++// RISC OS port: UnixLib's popen runs a * command and captures its output;
++// fork + exec of /bin/sh does not, so use the popen route (as Windows does).
++
+ 
+ // This class is based on the procbuf class from libg++, written by
+ // Per Bothner, Copyright (C) 1993 Free Software Foundation.
+ 
+-#if (! (defined (__CYGWIN__) || defined (__MINGW32__) || defined (_MSC_VER)) \
++#if (! (defined (__CYGWIN__) || defined (__MINGW32__) || defined (_MSC_VER) || defined (__riscos__)) \
+      && defined (HAVE_UNISTD_H))
+ 
+ static procbuf *procbuf_list = nullptr;
+@@ -79,7 +82,7 @@ static procbuf *procbuf_list = nullptr;
+ procbuf *
+ procbuf::open (const char *command, int mode)
+ {
+-#if defined (__CYGWIN__) || defined (__MINGW32__) || defined (_MSC_VER)
++#if defined (__CYGWIN__) || defined (__MINGW32__) || defined (_MSC_VER) || defined (__riscos__)
+ 
+   if (is_open ())
+     return 0;
+@@ -185,7 +188,7 @@ procbuf::open (const char *command, int mode)
+ procbuf *
+ procbuf::close ()
+ {
+-#if defined (__CYGWIN__) || defined (__MINGW32__) || defined (_MSC_VER)
++#if defined (__CYGWIN__) || defined (__MINGW32__) || defined (_MSC_VER) || defined (__riscos__)
+ 
+   if (m_f)
+     {
+-- 
+2.43.0
+

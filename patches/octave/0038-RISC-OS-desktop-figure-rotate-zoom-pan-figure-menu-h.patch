@@ -1,0 +1,1092 @@
+From 41b1d216d7bc110b5653e7eb862e7f3deae8f4fa Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:24:34 +0200
+Subject: [PATCH 38/44] RISC OS desktop: figure rotate/zoom/pan, figure menu,
+ help window, fixes from a full ROL test
+
+Figures: Select-drag rotates 3D plots (rotate3d, as Qt's canvas), Adjust-
+drag pans, the wheel zooms about the pointer; a figure menu (Rotate, Zoom,
+Pan modes, Reset view, Grid, Axes, Save as PNG, Close); a pinned vertical
+scroll bar so the Wimp draws the resize icon.  Menu actions run between
+commands and end with drawnow.
+
+doc and Documentation: a Help window with See also as a menu and the
+online manual through the URI handler.  help works: built-in-docstrings
+was missing from the package.
+
+File browser: RISC OS names (x/m) and Unix paths (x.m) kept apart, so
+.m files open, run and rename; Dir./App. menu titles; rename accepts
+either spelling.  Windows placed from the screen size (Qt's layout).
+Console: output at the prompt goes above it (whole lines), the caret
+is put back after writable menu fields; Change folder shows the RISC OS
+path.  print: no Ghostscript warning on RISC OS.
+---
+ libinterp/corefcn/riscos-desktop.cc           | 157 +++++++-
+ libinterp/corefcn/riscos-toolkit.cc           | 355 +++++++++++++++++-
+ liboctave/util/riscos-filer.cc                |  53 ++-
+ liboctave/util/riscos-wimp.cc                 | 151 +++++++-
+ liboctave/util/riscos-wimp.h                  |  15 +
+ .../plot/util/private/__print_parse_opts__.m  |   4 +-
+ 6 files changed, 706 insertions(+), 29 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index b0e9c58..ea17edd 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -104,6 +104,32 @@ join (const std::string& dir, const std::string& name)
+   return (dir.back () == '/' ? dir : dir + "/") + name;
+ }
+ 
++// A Unix path in RISC OS spelling (IXFS::ROL.$.riscos), and back: what
++// the user types may be either.
++static std::string
++ro_name (const std::string& unix_path)
++{
++  char ro[1024];
++  int ft = 0;
++  if (! __riscosify_std (unix_path.c_str (), 0, ro, sizeof (ro), &ft))
++    return unix_path;
++  std::string r (ro);
++  while (r.size () > 1 && r.back () == '.')
++    r.pop_back ();
++  return r;
++}
++
++static std::string
++unix_name (const std::string& path)
++{
++  if (path.find ('/') != std::string::npos || path.find_first_of (":$<@") == std::string::npos)
++    return path;                             // already Unix (or relative)
++  char ux[1024];
++  if (! __unixify_std (path.c_str (), ux, sizeof (ux), 0))
++    return path;
++  return ux;
++}
++
+ static bool
+ ends_with (const std::string& s, const std::string& e)
+ {
+@@ -191,12 +217,28 @@ public:
+   void create_windows ()
+   {
+     using namespace riscos_wimp;
+-    m_workspace = create_text_window ("Workspace", 1500, 700, 900, 500,
++    // Right of the screen: workspace above, history below (the console
++    // and file browser are on the left), as Qt's default layout.
++    int sw, sh;
++    screen_size (sw, sh);
++    int rx = sw * 58 / 100, rw = std::max (sw * 38 / 100, 600);
++    m_workspace = create_text_window ("Workspace", rx, sh * 50 / 100, rw,
++                                      sh * 42 / 100,
+                                       [this] (int line, int buttons)
+                                       { workspace_click (line, buttons); });
+-    m_history = create_text_window ("Command History", 1500, 200, 900, 420,
++    m_history = create_text_window ("Command History", rx, sh * 12 / 100, rw,
++                                    sh * 34 / 100,
+                                     [this] (int line, int buttons)
+                                     { history_click (line, buttons); });
++    m_help = create_text_window ("Help", sw * 20 / 100, sh * 20 / 100,
++                                 sw * 50 / 100, sh * 60 / 100,
++                                 [this] (int line, int buttons)
++                                 { help_click (line, buttons); });
++    set_text_window_menu (m_help, "Help",
++                          [this] (int) { return help_menu (); },
++                          [this] (int, const std::vector<int>& p,
++                                  const std::string& w)
++                          { help_action (p, w); });
+     riscos_filer::callbacks fcb;
+     fcb.open = [] (const std::string& path, bool dir, bool app, bool shift)
+       { filer_double_click (path, dir, app, shift); };
+@@ -254,6 +296,74 @@ public:
+     riscos_filer::refresh ();
+   }
+ 
++  // doc (and Documentation in the console menu): the help text in the
++  // Help window, with "See also" as a menu, as Qt's documentation pane.
++  bool show_documentation (const std::string& topic)
++  {
++    if (! m_help)
++      return false;
++    std::string text;
++    try
++      {
++        octave_value_list r
++          = m_interp.feval ("evalc", ovl (topic.empty () ? std::string ("help")
++                                          : "help " + topic), 1);
++        if (r.length () > 0)
++          text = r(0).string_value ();
++      }
++    catch (const execution_exception& ee)
++      {
++        m_interp.recover_from_exception ();
++        text = "No documentation for '" + topic + "'.\n";
++      }
++    std::vector<std::string> lines;
++    std::size_t b = 0;
++    while (b <= text.size ())
++      {
++        std::size_t e = text.find ('\n', b);
++        if (e == std::string::npos)
++          e = text.size ();
++        lines.push_back (text.substr (b, e - b));
++        b = e + 1;
++      }
++    while (! lines.empty () && lines.back ().empty ())
++      lines.pop_back ();
++
++    // "See also: a, b, c." into the menu.
++    m_see_also.clear ();
++    std::size_t sa = text.find ("See also:");
++    if (sa != std::string::npos)
++      {
++        std::string rest = text.substr (sa + 9);
++        std::size_t end = rest.find ('.');
++        std::size_t nl2 = rest.find ("\n\n");
++        if (nl2 != std::string::npos && (end == std::string::npos || nl2 < end))
++          end = nl2;
++        rest = rest.substr (0, end);
++        std::string cur;
++        for (char c : rest + ",")
++          {
++            if (c == ',' )
++              {
++                std::size_t s0 = cur.find_first_not_of (" \n\t");
++                std::size_t s1 = cur.find_last_not_of (" \n\t");
++                if (s0 != std::string::npos)
++                  m_see_also.push_back (cur.substr (s0, s1 - s0 + 1));
++                cur.clear ();
++              }
++            else
++              cur += c;
++          }
++      }
++
++    m_help_topic = topic;
++    riscos_wimp::set_text_window_title (m_help, topic.empty () ? "Help"
++                                        : "Help: " + topic);
++    riscos_wimp::set_text_window_lines (m_help, lines);
++    riscos_wimp::open_text_window (m_help);
++    return true;
++  }
++
+   bool edit_file (const std::string& file)
+   {
+     std::string f = sys::file_ops::tilde_expand (file);
+@@ -518,6 +628,39 @@ private:
+       }
+   }
+ 
++  std::vector<riscos_wimp::menu_item> help_menu ()
++  {
++    riscos_wimp::menu_item see = item ("See also", m_see_also.empty ());
++    for (auto& n : m_see_also)
++      see.sub.push_back (item (n));
++    return {
++      see,
++      field ("Help on", "Function", ""),
++      item ("Online manual")
++    };
++  }
++
++  void help_action (const std::vector<int>& p, const std::string& w)
++  {
++    switch (p[0])
++      {
++      case 0:
++        if (p.size () > 1 && p[1] < static_cast<int> (m_see_also.size ()))
++          show_documentation (m_see_also[p[1]]);
++        break;
++      case 1: if (! w.empty ()) show_documentation (w); break;
++      case 2:
++        {
++          // The browser through the URI handler (AcornURI).
++          const char *url = "https://docs.octave.org/v11.3.0/";
++          _swix (0x4E381 /* URI_Dispatch */, _INR (0, 2), 0, url, 0);
++        }
++        break;
++      }
++  }
++
++  void help_click (int, int) { }
++
+   std::vector<riscos_wimp::menu_item> console_menu ()
+   {
+     bool sel = riscos_wimp::has_selection ();
+@@ -526,7 +669,7 @@ private:
+       item ("Paste      ^V"),
+       item ("Select all", false, true),
+       item ("Clear console"),
+-      field ("Change folder", "Folder", m_dir),
++      field ("Change folder", "Folder", ro_name (m_dir)),
+       field ("Run script", "Script", ""),
+       field ("Help on", "Function", ""),
+       field ("Documentation", "Topic", "", false, true),
+@@ -544,10 +687,10 @@ private:
+       case 1: riscos_wimp::paste (); break;
+       case 2: riscos_wimp::select_all (); break;
+       case 3: run ("clc"); break;
+-      case 4: if (! w.empty ()) run ("cd " + quote (w)); break;
++      case 4: if (! w.empty ()) run ("cd " + quote (unix_name (w))); break;
+       case 5: if (! w.empty ()) run ("run (" + quote (w) + ")"); break;
+       case 6: if (! w.empty ()) run ("help " + w); break;
+-      case 7: run (w.empty () ? "doc" : "doc " + w); break;
++      case 7: show_documentation (w); break;
+       case 8: show_workspace (); break;
+       case 9: show_command_history (); break;
+       case 10: show_file_browser (); break;
+@@ -556,7 +699,9 @@ private:
+ 
+ 
+   interpreter& m_interp;
+-  int m_workspace = 0, m_history = 0;
++  int m_workspace = 0, m_history = 0, m_help = 0;
++  std::string m_help_topic;
++  std::vector<std::string> m_see_also;
+   bool m_have_filer = false;
+   std::vector<row> m_rows;
+   std::vector<std::string> m_names;
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 5a10325..e31930b 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -55,8 +55,11 @@
+ #include <swis.h>
+ 
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <functional>
+ #include <map>
++#include <memory>
+ #include <vector>
+ 
+ #include "interpreter-private.h"
+@@ -306,6 +309,331 @@ visible_area (const figure::properties& fp, int area[4])
+ 
+ static void draw_window (double h, fig_window& fw);
+ 
++// ---------------------------------------------------------------------
++// Mouse interaction, as Qt's canvas: rotate (3D), pan, zoom.  Select-drag
++// on a 3D plot rotates it; Adjust-drag pans; the wheel zooms about the
++// pointer; the figure menu chooses Rotate, Zoom or Pan for Select.
++
++// Work queued from menus and events, done between commands.
++static std::vector<std::function<void ()>> s_actions;
++
++// Screen OS units to figure pixels (from the top left, as Qt's canvas).
++static bool
++to_pixels (const fig_window& fw, int sx, int sy, double& px, double& py)
++{
++  int st[10];
++  st[0] = fw.handle;
++  if (_swix (Wimp_GetWindowState, _INR (1, 2), st, 0))
++    return false;
++  px = static_cast<double> (sx - st[1]) / riscos_wimp::x_os_per_pixel ();
++  py = static_cast<double> (st[4] - sy) / riscos_wimp::y_os_per_pixel ();
++  return true;
++}
++
++// The axes under figure pixel PX, PY (not legends or colour bars), else
++// the current axes.
++static graphics_object
++axes_at (double h, double px, double py)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig)
++    return graphics_object ();
++  Matrix kids = fig.get_properties ().get_children ();
++  for (octave_idx_type i = 0; i < kids.numel (); i++)
++    {
++      graphics_object go = gh_mgr.get_object (graphics_handle (kids(i)));
++      if (! go || ! go.isa ("axes"))
++        continue;
++      std::string tag = go.get ("tag").string_value ();
++      if (tag == "legend" || tag == "colorbar")
++        continue;
++      axes::properties& ap = dynamic_cast<axes::properties&> (go.get_properties ());
++      Matrix bb = ap.get_boundingbox (true);
++      if (px >= bb(0) && px < bb(0) + bb(2) && py >= bb(1) && py < bb(1) + bb(3))
++        return go;
++    }
++  octave_value ca = fig.get ("currentaxes");
++  if (ca.is_defined () && ! ca.isempty ())
++    return gh_mgr.get_object (graphics_handle (ca.double_value ()));
++  return graphics_object ();
++}
++
++static bool
++is_3d (const graphics_object& ax)
++{
++  Matrix v = ax.get ("view").matrix_value ();
++  return v.numel () >= 2 && ! (v(0) == 0 && v(1) == 90);
++}
++
++static std::string
++mouse_mode (double h)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  return fig ? fig.get ("__mouse_mode__").string_value () : "none";
++}
++
++static void
++redraw_now (double h)
++{
++  auto it = s_figs.find (h);
++  if (it == s_figs.end ())
++    return;
++  it->second.dirty = true;
++  try
++    {
++      draw_window (h, it->second);
++    }
++  catch (const execution_exception&)
++    { }
++}
++
++// Rotate or pan while the button is held.
++static void
++start_drag (double h, double px, double py, bool rotate)
++{
++  graphics_object ax = axes_at (h, px, py);
++  if (! ax)
++    return;
++  double hax = ax.get_handle ().value ();
++  auto last = std::make_shared<std::pair<double, double>> (px, py);
++  riscos_wimp::track_drag ([h, hax, last, rotate] (int sx, int sy)
++    {
++      auto it = s_figs.find (h);
++      gh_manager& gh_mgr = __get_gh_manager__ ();
++      graphics_object a = gh_mgr.get_object (graphics_handle (hax));
++      double x, y;
++      if (it == s_figs.end () || ! a || ! to_pixels (it->second, sx, sy, x, y))
++        return;
++      axes::properties& ap = dynamic_cast<axes::properties&> (a.get_properties ());
++      try
++        {
++          if (rotate)
++            ap.rotate3d (last->first, x, last->second, y);
++          else
++            {
++              ColumnVector p0 = ap.pixel2coord (last->first, last->second);
++              ColumnVector p1 = ap.pixel2coord (x, y);
++              ap.translate_view ("both", p0(0), p1(0), p0(1), p1(1));
++            }
++        }
++      catch (const execution_exception&)
++        { }
++      *last = std::make_pair (x, y);
++      redraw_now (h);
++    }, nullptr);
++}
++
++static void
++zoom_at (double h, double px, double py, double factor)
++{
++  graphics_object ax = axes_at (h, px, py);
++  if (! ax)
++    return;
++  axes::properties& ap = dynamic_cast<axes::properties&> (ax.get_properties ());
++  try
++    {
++      ColumnVector p = ap.pixel2coord (px, py);
++      ap.zoom_about_point ("both", p(0), p(1), factor);
++    }
++  catch (const execution_exception&)
++    { }
++  redraw_now (h);
++}
++
++static void
++set_mouse_mode (double h, const std::string& mode)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (fig)
++    fig.set ("__mouse_mode__", mode);
++}
++
++// Run an Octave function quietly between commands (menu actions).
++static void
++later (const std::function<void (interpreter&)>& f)
++{
++  s_actions.push_back ([f] ()
++    {
++      interpreter& interp = __get_interpreter__ ();
++      try
++        {
++          f (interp);
++          // At the prompt nothing else will draw it: Octave only redraws
++          // when a command ends.
++          interp.feval ("drawnow");
++          octave_stdout.flush ();
++        }
++      catch (const execution_exception& ee)
++        {
++          interp.recover_from_exception ();
++          octave_stdout << "error: " << ee.message () << "\n";
++        }
++    });
++}
++
++static void
++figure_menu (double h, int sx, int sy)
++{
++  using riscos_wimp::menu_item;
++  std::string mode = mouse_mode (h);
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  graphics_object ax;
++  if (fig)
++    {
++      octave_value ca = fig.get ("currentaxes");
++      if (ca.is_defined () && ! ca.isempty ())
++        ax = gh_mgr.get_object (graphics_handle (ca.double_value ()));
++    }
++  bool grid = ax && ax.get ("xgrid").string_value () == "on";
++  bool axes_on = ax && ax.get ("visible").string_value () == "on";
++
++  auto mi = [] (const std::string& t, bool tick = false, bool sep = false,
++                bool shaded = false)
++    {
++      menu_item m;
++      m.text = t;
++      m.ticked = tick;
++      m.separator_after = sep;
++      m.shaded = shaded;
++      return m;
++    };
++  menu_item save = mi ("Save as");
++  menu_item f;
++  f.text = "PNG file";
++  f.writable = true;
++  char name[40];
++  std::snprintf (name, sizeof (name), "figure%d.png", static_cast<int> (h));
++  f.value = name;
++  save.sub.push_back (f);
++
++  std::vector<menu_item> items = {
++    mi ("Rotate", mode == "rotate"),
++    mi ("Zoom", mode == "zoom"),
++    mi ("Pan", mode == "pan", true),
++    mi ("Reset view", false, false, ! ax),
++    mi ("Grid", grid, false, ! ax),
++    mi ("Axes", axes_on, true, ! ax),
++    save,
++    mi ("Close")
++  };
++
++  double hax = ax ? ax.get_handle ().value () : 0;
++  riscos_wimp::open_menu ("Figure", items, sx - 64, sy,
++    [h, hax, mode, grid, axes_on] (const std::vector<int>& p,
++                                   const std::string& w)
++    {
++      switch (p[0])
++        {
++        case 0: set_mouse_mode (h, mode == "rotate" ? "none" : "rotate"); break;
++        case 1: set_mouse_mode (h, mode == "zoom" ? "none" : "zoom"); break;
++        case 2: set_mouse_mode (h, mode == "pan" ? "none" : "pan"); break;
++        case 3:
++          later ([hax] (interpreter& interp)
++            {
++              gh_manager& gm = __get_gh_manager__ ();
++              graphics_object a = gm.get_object (graphics_handle (hax));
++              if (a && is_3d (a))
++                interp.feval ("view", ovl (hax, 3));
++              interp.feval ("axis", ovl (hax, "auto"));
++            });
++          break;
++        case 4:
++          later ([hax, grid] (interpreter& interp)
++            { interp.feval ("grid", ovl (hax, grid ? "off" : "on")); });
++          break;
++        case 5:
++          later ([hax, axes_on] (interpreter& interp)
++            { interp.feval ("axis", ovl (hax, axes_on ? "off" : "on")); });
++          break;
++        case 6:
++          if (p.size () > 1 && ! w.empty ())
++            later ([h, w] (interpreter& interp)
++              {
++                interp.feval ("print", ovl (h, "-dpng", w));
++                octave_stdout << "Figure " << h << " saved as " << w << "\n";
++              });
++          break;
++        case 7:
++          s_close_queue.push_back (h);
++          break;
++        }
++    });
++}
++
++static void
++mouse_click (double h, fig_window& fw, int *block)
++{
++  int sx = block[0], sy = block[1], b = block[2];
++  if (b & 2)
++    {
++      figure_menu (h, sx, sy);
++      return;
++    }
++  // Only while Octave waits at the prompt: never in a computation.
++  if (! riscos_wimp::reading ())
++    return;
++  double px, py;
++  if (! to_pixels (fw, sx, sy, px, py))
++    return;
++  std::string mode = mouse_mode (h);
++  if ((b & 0x50) && riscos_wimp::tracking ())
++    return;                                    // a zoom click turned drag
++  if ((b & 0x500) && mode == "zoom")
++    {
++      // Zoom on release without movement, as Qt; a drag instead pans
++      // (Adjust) or does nothing (Select).
++      bool adjust = (b & 0x100) != 0;
++      auto moved = std::make_shared<bool> (false);
++      auto last = std::make_shared<std::pair<double, double>> (px, py);
++      int sx0 = sx, sy0 = sy;
++      riscos_wimp::track_drag ([h, moved, last, adjust, sx0, sy0] (int x, int y)
++        {
++          if (std::abs (x - sx0) + std::abs (y - sy0) > 8)
++            *moved = true;
++          if (! *moved || ! adjust)
++            return;
++          auto it = s_figs.find (h);
++          double qx, qy;
++          if (it == s_figs.end () || ! to_pixels (it->second, x, y, qx, qy))
++            return;
++          graphics_object a = axes_at (h, last->first, last->second);
++          if (! a)
++            return;
++          axes::properties& ap = dynamic_cast<axes::properties&> (a.get_properties ());
++          try
++            {
++              ColumnVector p0 = ap.pixel2coord (last->first, last->second);
++              ColumnVector p1 = ap.pixel2coord (qx, qy);
++              ap.translate_view ("both", p0(0), p1(0), p0(1), p1(1));
++            }
++          catch (const execution_exception&)
++            { }
++          *last = std::make_pair (qx, qy);
++          redraw_now (h);
++        },
++        [h, moved, adjust, px, py] (int, int)
++        {
++          if (! *moved)
++            zoom_at (h, px, py, adjust ? 0.5 : 2.0);
++        });
++      return;
++    }
++  if (b & 0x40)                                // Select drag
++    {
++      graphics_object ax = axes_at (h, px, py);
++      if (mode == "rotate" || (mode == "none" && ax && is_3d (ax)))
++        start_drag (h, px, py, true);
++      else if (mode == "pan")
++        start_drag (h, px, py, false);
++    }
++  else if (b & 0x10)                           // Adjust drag: pan
++    start_drag (h, px, py, false);
++}
++
+ static bool
+ window_event (double h, int reason, int *block)
+ {
+@@ -338,6 +666,8 @@ window_event (double h, int reason, int *block)
+ 
+     case 2:                                    // Open_Window_Request
+       {
++        block[5] = 0;                          // never scrolled: the bar
++        block[6] = 0;                          // is there for the size icon
+         _swix (Wimp_OpenWindow, _INR (1, 2), block, 0);
+         // The Wimp may have clamped the request: read what it did.
+         _swix (Wimp_GetWindowState, _INR (1, 2), block, 0);
+@@ -365,6 +695,18 @@ window_event (double h, int reason, int *block)
+       return true;
+ 
+     case 6:                                    // Mouse_Click
++      mouse_click (h, fw, block);
++      return true;
++
++    case 10:                                   // Scroll_Request: the wheel
++      if (riscos_wimp::reading () && block[9] != 0)
++        {
++          int ptr[5];
++          _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++          double px, py;
++          if (to_pixels (fw, ptr[0], ptr[1], px, py))
++            zoom_at (h, px, py, block[9] > 0 ? 1.25 : 0.8);
++        }
+       return true;
+ 
+     default:
+@@ -388,13 +730,15 @@ create_window (double h, const figure::properties& fp)
+   std::memset (def, 0, sizeof (def));
+   def[0] = area[0]; def[1] = area[1]; def[2] = area[2]; def[3] = area[3];
+   def[6] = -1;
+-  def[7] = static_cast<int> (0xAF000002u);  // back, close, title, toggle, size
++  // back, close, title, toggle, vertical bar (the Wimp only draws the
++  // adjust-size icon with a scroll bar), size; Scroll_Request for the wheel
++  def[7] = static_cast<int> (0xBF000102u);
+   unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
+   col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 0;   // white: the Wimp clears what GL doesn't cover
+   col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
+   def[10] = 0; def[11] = -4096; def[12] = 8192; def[13] = 0;
+   def[14] = 0x0000013D;                     // title: indirected text
+-  def[15] = 0;                              // work area ignores clicks
++  def[15] = 10 << 12;                       // click, drag, double-click
+   def[16] = 1;
+   def[17] = (64 << 16) | 128;
+   def[18] = reinterpret_cast<int> (fw.title);
+@@ -510,6 +854,13 @@ draw_window (double h, fig_window& fw)
+ static void
+ idle_work ()
+ {
++  if (! s_actions.empty ())
++    {
++      std::vector<std::function<void ()>> q;
++      q.swap (s_actions);
++      for (auto& f : q)
++        f ();
++    }
+   if (! s_close_queue.empty ())
+     {
+       std::vector<double> q;
+diff --git a/liboctave/util/riscos-filer.cc b/liboctave/util/riscos-filer.cc
+index fb46875..a2a9f97 100644
+--- a/liboctave/util/riscos-filer.cc
++++ b/liboctave/util/riscos-filer.cc
+@@ -170,12 +170,32 @@ date_text (const item& it)
+   return b;
+ }
+ 
++// The Unix leaf of a RISC OS name: "script/m" is "script.m" (UnixLib's
++// convention; "." in a Unix name is "/" on RISC OS and the other way).
++static std::string
++unix_leaf (const std::string& ro)
++{
++  std::string u = ro;
++  for (char& c : u)
++    c = (c == '/') ? '.' : (c == '.') ? '/' : c;
++  return u;
++}
++
+ static std::string
+ full_path (const item& it)
+ {
++  std::string leaf = unix_leaf (it.name);
+   if (s_dir.empty ())
+-    return it.name;
+-  return (s_dir.back () == '/' ? s_dir : s_dir + "/") + it.name;
++    return leaf;
++  return (s_dir.back () == '/' ? s_dir : s_dir + "/") + leaf;
++}
++
++// A name typed in a menu field, either spelling, as a Unix path here.
++static std::string
++typed_path (const std::string& w)
++{
++  std::string leaf = (w.find ('.') == std::string::npos) ? unix_leaf (w) : w;
++  return (s_dir.back () == '/' ? s_dir : s_dir + "/") + leaf;
+ }
+ 
+ static std::string
+@@ -756,10 +776,13 @@ build_menu ()
+ 
+   int nsel = selected_count ();
+   int k = first_selected ();
++  std::string kind = (nsel == 1 && s_items[k].app) ? "App. "
++                     : (nsel == 1 && s_items[k].dir) ? "Dir. " : "File ";
+   std::string what = nsel == 0 ? "File ''" : nsel == 1
+-                     ? "File '" + s_items[k].name + "'" : "Selection";
++                     ? kind + "'" + s_items[k].name + "'" : "Selection";
+   bool one = (nsel == 1);
+-  bool mfile = one && ! s_items[k].dir && ends_with (s_items[k].name, ".m");
++  bool mfile = one && ! s_items[k].dir
++               && ends_with (unix_leaf (s_items[k].name), ".m");
+   bool dir = one && s_items[k].dir;
+   menu_item file = mi (what, nsel == 0);
+   menu_item del = mi ("Delete", nsel == 0);
+@@ -830,11 +853,8 @@ menu_action (const std::vector<int>& p, const std::string& w)
+           break;
+         case 5:
+           if (k >= 0 && ! w.empty () && w != s_items[k].name)
+-            {
+-              std::string to = (s_dir.back () == '/' ? s_dir : s_dir + "/") + w;
+-              run ("rename (" + quote (full_path (s_items[k])) + ", "
+-                   + quote (to) + ")");
+-            }
++            run ("rename (" + quote (full_path (s_items[k])) + ", "
++                 + quote (typed_path (w)) + ")");
+           break;
+         case 6:
+           if (p.size () > 2)
+@@ -854,16 +874,16 @@ menu_action (const std::vector<int>& p, const std::string& w)
+     case 4:
+       if (! w.empty ())
+         {
+-          std::string f = ends_with (w, ".m") ? w : w + ".m";
+-          std::string to = (s_dir.back () == '/' ? s_dir : s_dir + "/") + f;
++          std::string to = typed_path (w);
++          if (! ends_with (to, ".m"))
++            to += ".m";
+           run ("fclose (fopen (" + quote (to) + ", 'a')); edit "
+                + quote (to) + ";");
+         }
+       break;
+     case 5:
+       if (! w.empty ())
+-        run ("mkdir (" + quote ((s_dir.back () == '/' ? s_dir : s_dir + "/") + w)
+-             + ")");
++        run ("mkdir (" + quote (typed_path (w)) + ")");
+       break;
+     case 6: run ("cd .."); break;
+     case 7:
+@@ -1009,7 +1029,12 @@ create (const callbacks& cb)
+     return s_window != 0;
+   s_cb = cb;
+ 
+-  int x = 60, y = 640, w = 1000, h = 560;
++  // Above the console, on the left (the workspace and history are on
++  // the right).
++  int sw, sh;
++  riscos_wimp::screen_size (sw, sh);
++  int x = sw * 4 / 100, y = sh * 67 / 100;
++  int w = std::max (sw * 52 / 100, 600), h = std::max (sh * 25 / 100, 280);
+   int def[22];
+   std::memset (def, 0, sizeof (def));
+   def[0] = x; def[1] = y; def[2] = x + w; def[3] = y + h;
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index a20175c..882d587 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -39,6 +39,7 @@
+ 
+ #if defined (__riscos__)
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cstdarg>
+ #include <cctype>
+@@ -102,6 +103,8 @@ static unsigned int s_last_refresh = 0;
+ static std::map<int, window_handler> s_windows;
+ static std::function<void (int *)> s_drag_end;      // a window's drag
+ static std::vector<std::function<bool (int *)>> s_message_hooks;
++static std::function<void (int, int)> s_track_motion, s_track_end;
++static int s_track_x = 0, s_track_y = 0;
+ static std::vector<std::function<void ()>> s_idle;
+ 
+ // timer polls during computations
+@@ -205,6 +208,16 @@ read_eigs ()
+ int x_os_per_pixel () { return 1 << s_xeig; }
+ int y_os_per_pixel () { return 1 << s_yeig; }
+ 
++void
++screen_size (int& w, int& h)
++{
++  int xl = 1279, yl = 1023;
++  _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 11, &xl);
++  _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 12, &yl);
++  w = (xl + 1) << s_xeig;
++  h = (yl + 1) << s_yeig;
++}
++
+ // A whole UTF-8 string to Latin-1 (for text windows); tabs to spaces.
+ static std::string
+ to_latin1 (const std::string& s)
+@@ -237,9 +250,32 @@ to_latin1 (const std::string& s)
+   return out;
+ }
+ 
+-// Latin-1 for Corpus: decode UTF-8, anything outside Latin-1 becomes '?'.
++static void append_raw (const char *p, std::size_t n);
++static std::string s_prompt;                   // the prompt being shown
++static std::string s_out_partial;              // output line not ended yet
++
++// Output while Octave waits at the prompt (from a menu action, a figure):
++// print it above the prompt and show the prompt again, as a terminal GUI
++// does, rather than after it.
+ static void
+ append_text (const char *p, std::size_t n)
++{
++  if (s_reading && ! s_prompt.empty () && s_partial == s_prompt)
++    {
++      // Whole lines go above the prompt; an unfinished one waits for the
++      // rest (output often comes a word at a time).
++      s_partial = s_out_partial;
++      append_raw (p, n);
++      s_out_partial = s_partial;
++      s_partial = s_prompt;
++      return;
++    }
++  append_raw (p, n);
++}
++
++// Latin-1 for Corpus: decode UTF-8, anything outside Latin-1 becomes '?'.
++static void
++append_raw (const char *p, std::size_t n)
+ {
+   std::string bytes = s_utf8_pending;
+   bytes.append (p, n);
+@@ -695,10 +731,15 @@ open_console ()
+ static void
+ create_console ()
+ {
+-  int w = 1280, h = 900;
++  // Left of the screen, above the icon bar, below the file browser (the
++  // workspace and history go on the right).
++  int sw, sh;
++  screen_size (sw, sh);
++  int x0 = sw * 4 / 100, y0 = sh * 12 / 100;
++  int w = std::max (sw * 52 / 100, 900), h = std::max (sh * 50 / 100, 500);
+   int def[22];
+   std::memset (def, 0, sizeof (def));
+-  def[0] = 200; def[1] = 200; def[2] = 200 + w; def[3] = 200 + h;
++  def[0] = x0; def[1] = y0; def[2] = x0 + w; def[3] = y0 + h;
+   def[4] = 0; def[5] = 0; def[6] = -1;
+   def[7] = 0xFF000002;                         // all furniture, moveable
+   unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
+@@ -990,7 +1031,7 @@ poll_once (bool block_wait)
+ 
+   static int blk[64];
+   _kernel_swi_regs r;
+-  r.r[0] = (block_wait && ! s_dragging ? 1 : 0);   // nulls: not waiting, or dragging
++  r.r[0] = (block_wait && ! s_dragging && ! s_track_motion ? 1 : 0);   // nulls when dragging
+   r.r[1] = reinterpret_cast<int> (blk);
+   int reason = swi_r0 (Wimp_Poll, r);
+   if (s_dbg && s_dbg_events < 300 && reason != 0)
+@@ -1000,6 +1041,28 @@ poll_once (bool block_wait)
+            blk[0], s_console);
+     }
+ 
++  // A window following the pointer (track_drag).
++  if (s_track_motion && (reason == 0 || reason == 7))
++    {
++      int ptr[5];
++      _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++      if (ptr[0] != s_track_x || ptr[1] != s_track_y)
++        {
++          s_track_x = ptr[0];
++          s_track_y = ptr[1];
++          s_track_motion (ptr[0], ptr[1]);
++        }
++      if (reason == 7)
++        {
++          std::function<void (int, int)> end = s_track_end;
++          s_track_motion = nullptr;
++          s_track_end = nullptr;
++          if (end)
++            end (ptr[0], ptr[1]);
++        }
++      return reason;
++    }
++
+   // While dragging a selection: follow the pointer.
+   if (s_dragging && (reason == 0 || reason == 7))
+     {
+@@ -1158,6 +1221,14 @@ poll_once (bool block_wait)
+       }
+       break;
+ 
++    case 10:                                   // Scroll_Request
++      {
++        auto it = s_windows.find (blk[0]);
++        if (it != s_windows.end ())
++          it->second (reason, blk);
++      }
++      break;
++
+     case 8:                                    // Key_Pressed
+       if (blk[0] == s_console)
+         key_pressed (blk[6]);
+@@ -1402,6 +1473,7 @@ read_line (const std::string& prompt, bool& eof)
+ 
+   read_output ();
+   s_partial += prompt;
++  s_prompt = s_partial;
+   s_reading = true;
+   s_line_ready = false;
+   s_hist_pos = s_history.size ();
+@@ -1427,10 +1499,31 @@ read_line (const std::string& prompt, bool& eof)
+       poll_once (true);
+       for (auto& f : s_idle)
+         f ();
++      // Output from that work (menu actions) and the caret after it: the
++      // stream's own refresh is rate-limited and may have skipped it.
++      std::cout.flush ();
++      read_output ();
++      // A writable menu field takes the caret, and the Wimp puts it back
++      // where it was when the menu closes, which may be a line above the
++      // prompt by then: put it on the prompt again.
++      int cb[6];
++      if (! _swix (Wimp_GetCaretPosition, _IN (1), cb) && cb[0] == s_console)
++        {
++          int n = total_lines ();
++          int want_y = -n * s_lh;
++          int want_x = s_margin + static_cast<int> (s_partial.size () + s_cursor) * s_cw;
++          if (cb[3] != want_y || cb[2] != want_x)
++            console_refresh (false);
++        }
+     }
+ 
+   std::string line = s_input;
+   s_reading = false;
++  if (! s_out_partial.empty ())
++    {
++      s_lines.push_back (s_out_partial);
++      s_out_partial.clear ();
++    }
+ 
+   if (s_quit)
+     {
+@@ -1631,6 +1724,16 @@ set_text_window_lines (int handle, const std::vector<std::string>& lines)
+   _swix (Wimp_ForceRedraw, _INR (0, 4), handle, 0, -h, w, 0);
+ }
+ 
++void
++set_text_window_title (int handle, const std::string& t)
++{
++  auto it = s_text_windows.find (handle);
++  if (it == s_text_windows.end ())
++    return;
++  std::snprintf (it->second->title, sizeof (it->second->title), "%s", t.c_str ());
++  _swix (Wimp_ForceRedraw, _INR (0, 2), handle, 0x4B534154, 3);
++}
++
+ void
+ open_text_window (int handle)
+ {
+@@ -1683,8 +1786,9 @@ build_menu_block (const std::string& title,
+ 
+   std::size_t widest = title.size ();
+   for (auto& it : items)
+-    widest = std::max (widest, it.text.size ()
+-                               + (it.writable ? 20 : 0));
++    widest = std::max (widest, it.writable
++                               ? std::min<std::size_t> (std::max<std::size_t> (it.value.size () + 4, 32), 64)
++                               : it.text.size ());
+   blk[4] = static_cast<int> (widest) * 16 + 16;
+   blk[5] = 44;
+   blk[6] = 0;
+@@ -1852,6 +1956,36 @@ show_console ()
+     open_console ();
+ }
+ 
++void
++track_drag (const point_handler& motion, const point_handler& end)
++{
++  if (! s_active)
++    return;
++  int ptr[5];
++  _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++  s_track_x = ptr[0];
++  s_track_y = ptr[1];
++  s_track_motion = motion;
++  s_track_end = end;
++  int d[10];
++  d[0] = ptr[3]; d[1] = 7;                     // drag a point, invisibly
++  d[2] = d[4] = ptr[0]; d[3] = d[5] = ptr[1];
++  d[6] = -0x10000; d[7] = -0x10000; d[8] = 0x10000; d[9] = 0x10000;
++  _swix (Wimp_DragBox, _IN (1), d);
++}
++
++bool
++tracking ()
++{
++  return s_track_motion != nullptr;
++}
++
++bool
++reading ()
++{
++  return s_active && s_reading;
++}
++
+ void
+ add_message_hook (const std::function<bool (int *)>& f)
+ {
+@@ -2034,6 +2168,9 @@ void poll_now () { }
+ void add_window (int, const window_handler&) { }
+ void on_drag_end (const std::function<void (int *)>&) { }
+ void add_message_hook (const std::function<bool (int *)>&) { }
++void track_drag (const point_handler&, const point_handler&) { }
++bool reading () { return false; }
++bool tracking () { return false; }
+ void remove_window (int) { }
+ void add_idle (const std::function<void ()>&) { }
+ void add_close_hook (const std::function<void ()>&) { }
+@@ -2041,6 +2178,7 @@ int create_text_window (const std::string&, int, int, int, int,
+                         const text_click_handler&) { return 0; }
+ void set_text_window_lines (int, const std::vector<std::string>&) { }
+ void open_text_window (int) { }
++void set_text_window_title (int, const std::string&) { }
+ bool text_window_is_open (int) { return false; }
+ void add_menu_item (const std::string&, const std::function<void ()>&) { }
+ void open_menu (const std::string&, const std::vector<menu_item>&, int, int,
+@@ -2057,6 +2195,7 @@ void copy_selection () { }
+ void paste () { }
+ void select_all () { }
+ int x_os_per_pixel () { return 2; }
++void screen_size (int& w, int& h) { w = 2560; h = 1600; }
+ int y_os_per_pixel () { return 2; }
+ OCTAVE_END_NAMESPACE(riscos_wimp)
+ OCTAVE_END_NAMESPACE(octave)
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 3bf6437..ea20457 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -68,6 +68,17 @@ extern OCTAVE_API void remove_window (int handle);
+ // After Wimp_DragBox: called once with the User_Drag_Box block.
+ extern OCTAVE_API void on_drag_end (const std::function<void (int *)>& f);
+ 
++// Follow the pointer while a mouse button is held (figure rotation, pan):
++// MOTION gets screen coordinates as the pointer moves, END when the
++// button is let go.  Starts a Wimp drag (an invisible point).
++typedef std::function<void (int x, int y)> point_handler;
++extern OCTAVE_API void track_drag (const point_handler& motion,
++                                   const point_handler& end);
++
++// True while Octave waits at the prompt (safe to change graphics objects).
++extern OCTAVE_API bool reading ();
++extern OCTAVE_API bool tracking ();   // a track_drag is under way
++
+ // Wimp messages nothing else took (the block of a User_Message); return
+ // true when handled.
+ extern OCTAVE_API void add_message_hook (const std::function<bool (int *)>& f);
+@@ -90,6 +101,7 @@ extern OCTAVE_API int create_text_window (const std::string& title,
+ extern OCTAVE_API void set_text_window_lines (int handle,
+                                               const std::vector<std::string>& lines);
+ extern OCTAVE_API void open_text_window (int handle);
++extern OCTAVE_API void set_text_window_title (int handle, const std::string& t);
+ extern OCTAVE_API bool text_window_is_open (int handle);
+ 
+ // Menus.  An item has a submenu, or is a writable field (RISC OS's way to
+@@ -145,6 +157,9 @@ extern OCTAVE_API void set_command_line (const std::string& text);
+ // Open the console window at the front.
+ extern OCTAVE_API void show_console ();
+ 
++// The screen's size in OS units.
++extern OCTAVE_API void screen_size (int& w, int& h);
++
+ // OS units per pixel (from the screen mode's eigen factors).
+ extern OCTAVE_API int x_os_per_pixel ();
+ extern OCTAVE_API int y_os_per_pixel ();
+diff --git a/scripts/plot/util/private/__print_parse_opts__.m b/scripts/plot/util/private/__print_parse_opts__.m
+index 8ce5079..51e14c7 100644
+--- a/scripts/plot/util/private/__print_parse_opts__.m
++++ b/scripts/plot/util/private/__print_parse_opts__.m
+@@ -526,7 +526,9 @@ function arg_st = __print_parse_opts__ (varargin)
+     arg_st.ghostscript.pageoffset = [0, 0];
+   endif
+ 
+-  if (warn_on_missing_ghostscript)
++  ## RISC OS has no Ghostscript, and the riscos toolkit writes raster
++  ## formats itself: don't warn every session.
++  if (warn_on_missing_ghostscript && isempty (strfind (computer (), "riscos")))
+     if (isempty (arg_st.ghostscript.binary))
+       warning ("print:nogs", ...
+                "print: 'gs' (Ghostscript) binary is not available.  Many formats may not be available\n");
+-- 
+2.43.0
+

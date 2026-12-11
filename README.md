@@ -1,0 +1,57 @@
+# GNU Octave for RISC OS
+
+A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
+
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos1.zip` with SparkFS or another unzipper that keeps RISC OS filetypes, then double-click `!Octave`.
+
+![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
+
+| | |
+|---|---|
+| ![A 3D surface, rotated with the mouse](screenshots/surface-figure.png) | ![Domain colouring of a complex function](screenshots/domain-colouring.png) |
+| ![The Study window: datasets, columns and recorded steps](screenshots/study-window.png) | ![A study published as a web page, in NetSurf](screenshots/published-report.png) |
+
+## What works
+- The Octave language and its function library:
+  - linear algebra (OpenBLAS, threaded on MWC worker cores);
+  - FFTs (FFTW), sparse matrices (SuiteSparse) and DAE solvers (SUNDIALS IDA);
+  - optimisation (GLPK), Qhull and ARPACK;
+  - classdef classes, strings, cells and structs.
+- Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them as PNG or JPEG.
+- Console, Files, Workspace, Command History and Help windows, each with a toolbar.
+- The Study window builds a data study from menus (CSV import, tidy, plot, fit) and publishes it as a web page.
+- `publish`, `help`, `doc` and `pkg`. Zip and tar go through SparkFS.
+- A user guide (HTML, in `!Octave.Guide`).
+
+Not yet working:
+- dialog boxes from scripts (`uigetfile`, `questdlg`) and uicontrols;
+- the debugger view and the variable editor;
+- PDF and other vector output;
+- Java.
+
+## Requirements
+- RISC OS 5, with !SharedLibs and SOManager.
+- !MesaLibs (riscos-mesa 20.3.5-27 or later).
+- MWC, if you want multi-core maths.
+- SparkFS and NetSurf.
+- At least 128 MB of free memory.
+
+Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46c) and on RISC OS on Linux.
+
+## This repository
+| Folder | What's in it |
+|---|---|
+| `patches/octave` | The RISC OS changes to Octave 11.3.0, as a `git format-patch` series, against tag `release-11-3-0`. They cover the desktop front end, RISC OS file names, EGL/RISC3D figures, MWC threads, and builds without shared libraries. |
+| `patches/openblas` | OpenBLAS 0.3.34: RISC OS detection, CPU count, no SysV IPC, no fork handler. |
+| `patches/gnulib` | One gnulib fix, against the commit Octave 11.3.0 bootstraps with. |
+| `build` | Scripts that fetch the sources, build every library and Octave, and make the zip. See `build/README.md`. |
+| `app/!Octave` | The application, without the program and the data tree: `!Run`, `!Boot`, `!Help`, sprites, guide, examples and licences. |
+| `tests` | Scripts used to check each build on RISC OS. |
+| `screenshots` | Pictures for this page and the release notes. |
+| `tools/untar` | A small UnixLib tar unpacker, used while testing. |
+| `UNIXLIB-GAPS.md` | Everything the port found missing or wrong in UnixLib, and what happened to it. |
+
+## Licence
+Octave is free software under the GNU General Public Licence, version 3 or later (see `LICENSE`). The patches and scripts here are under the same licence, except `tools/untar` (MIT).
+
+The licences of the libraries built into the program are in `app/!Octave/Licences`. Each release also carries archives of the complete corresponding source.

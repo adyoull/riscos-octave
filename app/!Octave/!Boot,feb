@@ -1,0 +1,5 @@
+| !Octave.!Boot
+If "<Octave$Dir>" = "" Then Set Octave$Dir <Obey$Dir>
+IconSprites <Obey$Dir>.!Sprites
+Set OctLibs$Path <Octave$Dir>.lib.
+Set Alias$Octave Run <Octave$Dir>.!Run %%*0

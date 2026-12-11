@@ -1,0 +1,74 @@
+From a3e285dab1150f7c90cb34c421ac17bbf7e7ce4c Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:43:26 +0200
+Subject: [PATCH 29/44] RISC OS: OCTAVE_HOME defaults to <Octave$Dir> in Unix
+ form
+
+So !Octave.!Run only has to set Octave$Dir.
+---
+ libinterp/corefcn/defaults.cc | 30 ++++++++++++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/libinterp/corefcn/defaults.cc b/libinterp/corefcn/defaults.cc
+index 1eb8986..b793f11 100644
+--- a/libinterp/corefcn/defaults.cc
++++ b/libinterp/corefcn/defaults.cc
+@@ -47,6 +47,10 @@
+ 
+ #include "default-defs.h"
+ 
++#if defined (__riscos__)
++#  include <unixlib/local.h>
++#endif
++
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ OCTAVE_BEGIN_NAMESPACE(config)
+ 
+@@ -73,12 +77,34 @@ prepend_home_dir (const std::string& hd, const std::string& s)
+   return retval;
+ }
+ 
++// OCTAVE_HOME from the environment.  On RISC OS, when it isn't set, the
++// application's <Octave$Dir> (set by !Octave.!Run) in Unix form.
++
++static std::string
++env_octave_home ()
++{
++  std::string oh = sys::env::getenv ("OCTAVE_HOME");
++
++#if defined (__riscos__)
++  if (oh.empty ())
++    {
++      std::string od = sys::env::getenv ("Octave$Dir");
++      char buf[1024];
++      if (! od.empty ()
++          && __unixify_std (od.c_str (), buf, sizeof (buf), 0))
++        oh = buf;
++    }
++#endif
++
++  return oh;
++}
++
+ static std::string
+ get_octave_home ()
+ {
+   std::string op = OCTAVE_PREFIX;
+ 
+-  std::string oh = sys::env::getenv ("OCTAVE_HOME");
++  std::string oh = env_octave_home ();
+ 
+   // If OCTAVE_HOME is set in the environment, use that.  Otherwise,
+   // default to ${prefix} from configure.
+@@ -92,7 +118,7 @@ get_octave_exec_home ()
+   std::string op = OCTAVE_PREFIX;
+   std::string oep = OCTAVE_EXEC_PREFIX;
+ 
+-  std::string oh = sys::env::getenv ("OCTAVE_HOME");
++  std::string oh = env_octave_home ();
+   std::string oeh = sys::env::getenv ("OCTAVE_EXEC_HOME");
+ 
+   // If OCTAVE_EXEC_HOME is set in the environment, use that.
+-- 
+2.43.0
+

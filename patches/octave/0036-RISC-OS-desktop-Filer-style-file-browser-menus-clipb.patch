@@ -1,0 +1,2549 @@
+From 47e7ebc8f257c2b71d07a0b5c8dd0364a066a77a Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:21:39 +0200
+Subject: [PATCH 36/44] RISC OS desktop: Filer-style file browser, menus,
+ clipboard
+
+riscos-filer: a file browser that looks and works like the RISC OS Filer:
+file type sprites from the Wimp pool (Wimp_PlotIcon), large icons, small
+icons or full info (type, size, date), sorted by name/type/size/date,
+click/Adjust/rubber-band selection, double-click to open (SHIFT as the
+Filer), drag files out (DragASprite, Message_DataLoad) and in (copy),
+Filer-style menu (Display, File 'x', Select all, New directory...).
+It follows Octave's current folder and re-reads it before each prompt.
+
+riscos-wimp: general menus with submenus and writable fields, Menu-click
+menus on text windows and the console, console selection (drag, Adjust,
+double-click word) and the RISC OS clipboard (ClaimEntity, DataRequest,
+DataSave/DataLoad); pasted lines run one by one.  Ticker thread on core 0.
+---
+ libinterp/corefcn/riscos-desktop.cc |  307 ++++++--
+ liboctave/util/module.mk            |    2 +
+ liboctave/util/riscos-filer.cc      | 1063 +++++++++++++++++++++++++++
+ liboctave/util/riscos-filer.h       |   51 ++
+ liboctave/util/riscos-wimp.cc       |  725 +++++++++++++++++-
+ liboctave/util/riscos-wimp.h        |   45 ++
+ 6 files changed, 2089 insertions(+), 104 deletions(-)
+ create mode 100644 liboctave/util/riscos-filer.cc
+ create mode 100644 liboctave/util/riscos-filer.h
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index d7e4d24..b0e9c58 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -15,6 +15,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <fstream>
+ #include <memory>
+ #include <sstream>
+ #include <string>
+@@ -23,6 +24,7 @@
+ #include "file-ops.h"
+ #include "lo-sysdep.h"
+ #include "oct-env.h"
++#include "riscos-filer.h"
+ #include "riscos-wimp.h"
+ #include "str-vec.h"
+ 
+@@ -94,12 +96,90 @@ make_text_type (const std::string& unix_path)
+     }
+ }
+ 
++static std::string
++join (const std::string& dir, const std::string& name)
++{
++  if (dir.empty ())
++    return name;
++  return (dir.back () == '/' ? dir : dir + "/") + name;
++}
++
++static bool
++ends_with (const std::string& s, const std::string& e)
++{
++  return s.size () >= e.size ()
++         && s.compare (s.size () - e.size (), e.size (), e) == 0;
++}
++
++static riscos_wimp::menu_item
++item (const std::string& text, bool shaded = false, bool sep = false)
++{
++  riscos_wimp::menu_item it;
++  it.text = text;
++  it.shaded = shaded;
++  it.separator_after = sep;
++  return it;
++}
++
++// An item leading to a writable field (RISC OS's way to ask for a name).
++static riscos_wimp::menu_item
++field (const std::string& text, const std::string& title,
++       const std::string& value, bool shaded = false, bool sep = false)
++{
++  riscos_wimp::menu_item it = item (text, shaded, sep);
++  riscos_wimp::menu_item f;
++  f.text = title;
++  f.writable = true;
++  f.value = value;
++  it.sub.push_back (f);
++  return it;
++}
++
+ static std::string
+ pad (const std::string& s, std::size_t w)
+ {
+   return s.size () >= w ? s : s + std::string (w - s.size (), ' ');
+ }
+ 
++// Double-click in the file browser.  As the Filer: a folder opens (here:
++// becomes the current folder), SHIFT opens it in the RISC OS Filer; an
++// application runs, SHIFT opens it as a folder; .m scripts go to the
++// editor, .mat data is loaded, anything else is run by the Filer (SHIFT:
++// edited as text).
++static void
++filer_double_click (const std::string& path, bool dir, bool app, bool shift)
++{
++  auto q = [] (const std::string& s) { return quote (s); };
++  if (dir && ! app)
++    {
++      if (shift)
++        {
++          char ro[1024];
++          int ft = 0;
++          if (__riscosify_std (path.c_str (), 0, ro, sizeof (ro), &ft))
++            {
++              std::string cmd = std::string ("Filer_OpenDir ") + ro;
++              _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++            }
++        }
++      else
++        riscos_wimp::queue_command ("cd " + q (path));
++    }
++  else if (app)
++    {
++      if (shift)
++        riscos_wimp::queue_command ("cd " + q (path));
++      else
++        filer_open (path);
++    }
++  else if (ends_with (path, ".m") || shift)
++    riscos_wimp::queue_command ("edit " + q (path));
++  else if (ends_with (path, ".mat"))
++    riscos_wimp::queue_command ("load (" + q (path) + ")");
++  else
++    filer_open (path);
++}
++
+ class riscos_events : public interpreter_events
+ {
+ public:
+@@ -117,15 +197,33 @@ public:
+     m_history = create_text_window ("Command History", 1500, 200, 900, 420,
+                                     [this] (int line, int buttons)
+                                     { history_click (line, buttons); });
+-    m_files = create_text_window ("Files", 60, 1240, 900, 400,
+-                                  [this] (int line, int buttons)
+-                                  { files_click (line, buttons); });
++    riscos_filer::callbacks fcb;
++    fcb.open = [] (const std::string& path, bool dir, bool app, bool shift)
++      { filer_double_click (path, dir, app, shift); };
++    fcb.run = [] (const std::string& cmd) { riscos_wimp::queue_command (cmd); };
++    m_have_filer = riscos_filer::create (fcb);
++
++    set_text_window_menu (m_workspace, "Workspace",
++                          [this] (int l) { return workspace_menu (l); },
++                          [this] (int l, const std::vector<int>& p,
++                                  const std::string& w)
++                          { workspace_action (l, p, w); });
++    set_text_window_menu (m_history, "History",
++                          [this] (int l) { return history_menu (l); },
++                          [this] (int l, const std::vector<int>& p,
++                                  const std::string& w)
++                          { history_action (l, p, w); });
++    set_console_menu ([this] (int) { return console_menu (); },
++                      [this] (int, const std::vector<int>& p,
++                              const std::string& w)
++                      { console_action (p, w); });
+ 
+     add_menu_item ("Workspace", [this] () { show_workspace (); });
+     add_menu_item ("History", [this] () { show_command_history (); });
+     add_menu_item ("Files", [this] () { show_file_browser (); });
+ 
+-    directory_changed (sys::env::get_current_directory ());
++    m_dir = sys::env::get_current_directory ();
++    riscos_filer::set_directory (m_dir);
+   }
+ 
+   // ---- interpreter_events ----
+@@ -146,8 +244,14 @@ public:
+ 
+   void show_file_browser ()
+   {
+-    update_files_window ();
+-    riscos_wimp::open_text_window (m_files);
++    riscos_filer::set_directory (m_dir);
++    riscos_filer::show ();
++  }
++
++  // Before each prompt: the folder may have changed (save, mkdir...).
++  void pre_input_event ()
++  {
++    riscos_filer::refresh ();
+   }
+ 
+   bool edit_file (const std::string& file)
+@@ -170,11 +274,11 @@ public:
+   void directory_changed (const std::string& dir)
+   {
+     m_dir = dir;
+-    update_files_window ();
++    riscos_filer::set_directory (dir);
+   }
+ 
+   void file_remove (const std::string&, const std::string&) { }
+-  void file_renamed (bool) { update_files_window (); }
++  void file_renamed (bool) { riscos_filer::refresh (); }
+ 
+   void set_workspace (bool top_level, bool debug,
+                       const symbol_info_list& syminfo,
+@@ -252,6 +356,12 @@ private:
+     std::string name, cls, dims, value, attr;
+   };
+ 
++  struct entry
++  {
++    std::string name;
++    bool dir;
++  };
++
+   // ---- workspace ----
+ 
+   void update_workspace_window ()
+@@ -310,81 +420,144 @@ private:
+       riscos_wimp::queue_command (m_hist[line]);
+   }
+ 
+-  // ---- files ----
++  // ---- menus ----
++
++  static void run (const std::string& cmd) { riscos_wimp::queue_command (cmd); }
+ 
+-  void update_files_window ()
++  bool var_at (int line, std::string& name) const
+   {
+-    if (! m_files)
+-      return;
+-    m_entries.clear ();
+-    std::vector<std::string> dirs, files;
+-    if (DIR *d = opendir (m_dir.c_str ()))
+-      {
+-        while (struct dirent *e = readdir (d))
+-          {
+-            std::string n = e->d_name;
+-            if (n == "." || n == "..")
+-              continue;
+-            struct stat st;
+-            std::string full = m_dir + "/" + n;
+-            if (stat (full.c_str (), &st) == 0 && S_ISDIR (st.st_mode))
+-              dirs.push_back (n);
+-            else
+-              files.push_back (n);
+-          }
+-        closedir (d);
+-      }
+-    std::sort (dirs.begin (), dirs.end ());
+-    std::sort (files.begin (), files.end ());
++    int i = line - 2;
++    if (i < 0 || i >= static_cast<int> (m_names.size ()))
++      return false;
++    name = m_names[i];
++    return true;
++  }
+ 
+-    std::vector<std::string> lines;
+-    lines.push_back (m_dir);
+-    lines.push_back ("");
+-    m_entries.push_back ({ "..", true });
+-    lines.push_back ("  ../");
+-    for (auto& n : dirs)
++  std::vector<riscos_wimp::menu_item> workspace_menu (int line)
++  {
++    std::string v;
++    bool have = var_at (line, v);
++    std::string t = have ? " '" + v + "'" : "";
++    riscos_wimp::menu_item plot = item ("Plot", ! have);
++    for (const char *f : { "plot", "bar", "stairs", "stem", "area", "hist" })
++      plot.sub.push_back (item (f));
++    return {
++      item ("Display" + t, ! have),
++      field ("Rename", "New name", v, ! have),
++      field ("Duplicate", "Name of copy", v + "_copy", ! have),
++      item ("Delete" + t, ! have),
++      plot,
++      field ("Save" + t, "Save as", v + ".mat", ! have, true),
++      field ("Save workspace", "Save as", "workspace.mat"),
++      field ("Load data", "File", "workspace.mat"),
++      item ("Clear workspace")
++    };
++  }
++
++  void workspace_action (int line, const std::vector<int>& p,
++                         const std::string& w)
++  {
++    std::string v;
++    bool have = var_at (line, v);
++    static const char *plots[] = { "plot", "bar", "stairs", "stem", "area",
++                                   "hist" };
++    switch (p[0])
+       {
+-        m_entries.push_back ({ n, true });
+-        lines.push_back ("  " + n + "/");
++      case 0: if (have) run (v); break;
++      case 1: if (have && ! w.empty () && w != v)
++                run (w + " = " + v + "; clear " + v);
++              break;
++      case 2: if (have && ! w.empty ()) run (w + " = " + v + ";"); break;
++      case 3: if (have) run ("clear " + v); break;
++      case 4: if (have && p.size () > 1 && p[1] < 6)
++                run (std::string ("figure; ") + plots[p[1]] + " (" + v + ");");
++              break;
++      case 5: if (have && ! w.empty ())
++                run ("save (" + quote (w) + ", " + quote (v) + ")");
++              break;
++      case 6: if (! w.empty ()) run ("save (" + quote (w) + ")"); break;
++      case 7: if (! w.empty ()) run ("load (" + quote (w) + ")"); break;
++      case 8: run ("clear"); break;
+       }
+-    for (auto& n : files)
++  }
++
++  std::vector<riscos_wimp::menu_item> history_menu (int line)
++  {
++    bool have = (line >= 0 && line < static_cast<int> (m_hist.size ()));
++    return {
++      item ("Run", ! have),
++      item ("Edit in console", ! have, true),
++      field ("Create script", "Script file", "history_script.m",
++             m_hist.empty ()),
++      item ("Clear history", m_hist.empty ())
++    };
++  }
++
++  void history_action (int line, const std::vector<int>& p,
++                       const std::string& w)
++  {
++    bool have = (line >= 0 && line < static_cast<int> (m_hist.size ()));
++    switch (p[0])
+       {
+-        m_entries.push_back ({ n, false });
+-        lines.push_back ("  " + n);
++      case 0: if (have) run (m_hist[line]); break;
++      case 1: if (have) riscos_wimp::set_command_line (m_hist[line]); break;
++      case 2:
++        if (! w.empty ())
++          {
++            std::string f = w;
++            if (! ends_with (f, ".m"))
++              f += ".m";
++            std::ofstream out (join (m_dir, f));
++            for (auto& h : m_hist)
++              out << h << "\n";
++            out.close ();
++            run ("edit " + quote (join (m_dir, f)));
++          }
++        break;
++      case 3: run ("history -c"); break;
+       }
+-    riscos_wimp::set_text_window_lines (m_files, lines);
+   }
+ 
+-  void files_click (int line, int buttons)
++  std::vector<riscos_wimp::menu_item> console_menu ()
+   {
+-    int i = line - 2;
+-    if (i < 0 || i >= static_cast<int> (m_entries.size ()))
+-      return;
+-    if (! (buttons & 4))
+-      return;
+-    const entry& e = m_entries[i];
+-    std::string full = (e.name == ".." ? ".." : m_dir + "/" + e.name);
+-    if (e.dir)
+-      riscos_wimp::queue_command ("cd " + quote (full));
+-    else
++    bool sel = riscos_wimp::has_selection ();
++    return {
++      item ("Copy       ^C", ! sel),
++      item ("Paste      ^V"),
++      item ("Select all", false, true),
++      item ("Clear console"),
++      field ("Change folder", "Folder", m_dir),
++      field ("Run script", "Script", ""),
++      field ("Help on", "Function", ""),
++      field ("Documentation", "Topic", "", false, true),
++      item ("Workspace"),
++      item ("History"),
++      item ("Files")
++    };
++  }
++
++  void console_action (const std::vector<int>& p, const std::string& w)
++  {
++    switch (p[0])
+       {
+-        std::string n = e.name;
+-        bool m_file = (n.size () > 2 && n.compare (n.size () - 2, 2, ".m") == 0);
+-        if (m_file)
+-          riscos_wimp::queue_command ("edit " + quote (full));
+-        else
+-          filer_open (full);
++      case 0: riscos_wimp::copy_selection (); break;
++      case 1: riscos_wimp::paste (); break;
++      case 2: riscos_wimp::select_all (); break;
++      case 3: run ("clc"); break;
++      case 4: if (! w.empty ()) run ("cd " + quote (w)); break;
++      case 5: if (! w.empty ()) run ("run (" + quote (w) + ")"); break;
++      case 6: if (! w.empty ()) run ("help " + w); break;
++      case 7: run (w.empty () ? "doc" : "doc " + w); break;
++      case 8: show_workspace (); break;
++      case 9: show_command_history (); break;
++      case 10: show_file_browser (); break;
+       }
+   }
+ 
+-  struct entry
+-  {
+-    std::string name;
+-    bool dir;
+-  };
+ 
+   interpreter& m_interp;
+-  int m_workspace = 0, m_history = 0, m_files = 0;
++  int m_workspace = 0, m_history = 0;
++  bool m_have_filer = false;
+   std::vector<row> m_rows;
+   std::vector<std::string> m_names;
+   std::string m_scope;
+diff --git a/liboctave/util/module.mk b/liboctave/util/module.mk
+index b54493a..9ed6b88 100644
+--- a/liboctave/util/module.mk
++++ b/liboctave/util/module.mk
+@@ -5,6 +5,7 @@ UTIL_INC = \
+   %reldir%/caseless-str.h \
+   %reldir%/cmd-edit.h \
+   %reldir%/riscos-wimp.h \
++  %reldir%/riscos-filer.h \
+   %reldir%/cmd-hist.h \
+   %reldir%/data-conv.h \
+   %reldir%/file-info.h \
+@@ -65,6 +66,7 @@ UTIL_SRC = \
+   %reldir%/action-container.cc \
+   %reldir%/cmd-edit.cc \
+   %reldir%/riscos-wimp.cc \
++  %reldir%/riscos-filer.cc \
+   %reldir%/cmd-hist.cc \
+   %reldir%/data-conv.cc \
+   %reldir%/f77-dummy-main.cc \
+diff --git a/liboctave/util/riscos-filer.cc b/liboctave/util/riscos-filer.cc
+new file mode 100644
+index 0000000..e522c81
+--- /dev/null
++++ b/liboctave/util/riscos-filer.cc
+@@ -0,0 +1,1063 @@
++////////////////////////////////////////////////////////////////////////
++//
++// RISC OS desktop front end: a Filer-style file browser window.
++// See riscos-filer.h.
++//
++////////////////////////////////////////////////////////////////////////
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include "riscos-filer.h"
++#include "riscos-wimp.h"
++
++#if defined (__riscos__)
++
++#include <algorithm>
++#include <cctype>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++#include <kernel.h>
++#include <swis.h>
++#include <unixlib/local.h>
++
++#ifndef DragASprite_Start
++#  define DragASprite_Start 0x42400
++#  define DragASprite_Stop 0x42401
++#endif
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++OCTAVE_BEGIN_NAMESPACE(riscos_filer)
++
++enum display_mode { large_icons, small_icons, full_info };
++enum sort_mode { by_name, by_type, by_size, by_date };
++
++struct item
++{
++  std::string name;
++  bool dir = false;
++  bool app = false;
++  int type = -1;                     // file type, -1 untyped
++  unsigned load = 0, exec = 0;       // for the date
++  unsigned size = 0;
++  bool selected = false;
++  int text_w = 0;                    // width of the name in OS units
++  std::string sprite, small_sprite;
++};
++
++static callbacks s_cb;
++static int s_window = 0;
++static std::string s_dir;            // Unix
++static std::string s_ro_dir;         // RISC OS
++static char s_title[256] = "Files";
++static std::vector<item> s_items;
++static display_mode s_display = large_icons;
++static sort_mode s_sort = by_name;
++static int s_cols = 1, s_cell_w = 200, s_cell_h = 116;
++static int s_vis_w = 900;
++static int s_menu_item = -1;         // item the menu is for
++static bool s_menu_selected_it = false;   // menu click selected it for us
++
++// ---- helpers ----
++
++static bool
++sprite_exists (const std::string& name)
++{
++  return ! _swix (Wimp_SpriteOp, _IN (0) | _IN (2), 40, name.c_str ());
++}
++
++static std::string
++pick_sprite (const std::string& a, const std::string& b,
++             const std::string& c = "")
++{
++  static std::map<std::string, bool> cache;
++  for (const std::string& n : { a, b, c })
++    {
++      if (n.empty ())
++        continue;
++      auto it = cache.find (n);
++      bool ok = (it != cache.end ()) ? it->second
++                                     : (cache[n] = sprite_exists (n));
++      if (ok)
++        return n;
++    }
++  return a;
++}
++
++static int
++text_width (const std::string& s)
++{
++  int w = 0;
++  if (_swix (Wimp_TextOp, _INR (0, 2) | _OUT (0), 1, s.c_str (), 0, &w))
++    w = static_cast<int> (s.size ()) * 16;
++  return w;
++}
++
++static std::string
++lower (std::string s)
++{
++  for (char& c : s)
++    c = static_cast<char> (std::tolower (static_cast<unsigned char> (c)));
++  return s;
++}
++
++static std::string
++hex3 (int t)
++{
++  char b[8];
++  std::snprintf (b, sizeof (b), "%03x", t & 0xFFF);
++  return b;
++}
++
++static std::string
++type_name (const item& it)
++{
++  if (it.app)
++    return "Application";
++  if (it.dir)
++    return "Directory";
++  if (it.type < 0)
++    return "Untyped";
++  int r2 = 0, r3 = 0;
++  if (_swix (OS_FSControl, _INR (0, 2) | _OUTR (2, 3), 18, 0, it.type,
++             &r2, &r3))
++    return "&" + hex3 (it.type);
++  char b[9];
++  std::memcpy (b, &r2, 4);
++  std::memcpy (b + 4, &r3, 4);
++  b[8] = 0;
++  std::string s (b);
++  while (! s.empty () && s.back () == ' ')
++    s.pop_back ();
++  return s;
++}
++
++static std::string
++size_text (const item& it)
++{
++  if (it.dir)
++    return "";
++  char b[32];
++  unsigned s = it.size;
++  if (s < 4096)
++    std::snprintf (b, sizeof (b), "%u bytes", s);
++  else if (s < 4096u * 1024)
++    std::snprintf (b, sizeof (b), "%u Kbytes", (s + 512) / 1024);
++  else
++    std::snprintf (b, sizeof (b), "%u Mbytes", (s + 512 * 1024) / (1024 * 1024));
++  return b;
++}
++
++static std::string
++date_text (const item& it)
++{
++  if ((it.load & 0xFFF00000u) != 0xFFF00000u)
++    return "";
++  unsigned char t[5];
++  std::memcpy (t, &it.exec, 4);
++  t[4] = static_cast<unsigned char> (it.load & 0xFF);
++  char b[64];
++  if (_swix (OS_ConvertStandardDateAndTime, _INR (0, 2), t, b, sizeof (b)))
++    return "";
++  return b;
++}
++
++static std::string
++full_path (const item& it)
++{
++  if (s_dir.empty ())
++    return it.name;
++  return (s_dir.back () == '/' ? s_dir : s_dir + "/") + it.name;
++}
++
++static std::string
++ro_path (const item& it)
++{
++  if (s_ro_dir.empty ())
++    return it.name;
++  return s_ro_dir + "." + it.name;
++}
++
++static std::string
++quote (const std::string& s)
++{
++  std::string q = "'";
++  for (char c : s)
++    {
++      q += c;
++      if (c == '\'')
++        q += '\'';
++    }
++  return q + "'";
++}
++
++static bool
++shift_held ()
++{
++  int r1 = 0;
++  _swix (OS_Byte, _INR (0, 1) | _OUT (1), 121, 0x80, &r1);
++  return (r1 & 0xFF) == 0xFF;
++}
++
++// ---- reading the directory ----
++
++static void
++read_directory ()
++{
++  std::vector<item> old = s_items;
++  s_items.clear ();
++  if (s_ro_dir.empty ())
++    return;
++
++  std::vector<int> buf (1024);
++  int offset = 0;
++  do
++    {
++      int nread = 0;
++      if (_swix (OS_GBPB, _INR (0, 6) | _OUT (3) | _OUT (4), 10,
++                 s_ro_dir.c_str (), buf.data (), 64, offset,
++                 static_cast<int> (buf.size () * 4), 0, &nread, &offset))
++        break;
++      const char *p = reinterpret_cast<const char *> (buf.data ());
++      for (int k = 0; k < nread; k++)
++        {
++          const unsigned *w = reinterpret_cast<const unsigned *> (p);
++          item it;
++          it.load = w[0];
++          it.exec = w[1];
++          it.size = w[2];
++          int objtype = static_cast<int> (w[4]);
++          it.name = p + 20;
++          it.dir = (objtype == 2);
++          it.app = it.dir && ! it.name.empty () && it.name[0] == '!';
++          if (objtype != 2 && (it.load & 0xFFF00000u) == 0xFFF00000u)
++            it.type = (it.load >> 8) & 0xFFF;
++          if (objtype == 3)                    // image file (an archive)
++            it.dir = false;
++          std::size_t len = 20 + it.name.size () + 1;
++          p += (len + 3) & ~3u;
++          s_items.push_back (it);
++        }
++    }
++  while (offset != -1);
++
++  for (item& it : s_items)
++    {
++      if (it.app)
++        {
++          std::string n = lower (it.name);
++          it.sprite = pick_sprite (n, "application");
++          it.small_sprite = pick_sprite ("sm" + n, "small_app",
++                                         "small_dir");
++        }
++      else if (it.dir)
++        {
++          it.sprite = "directory";
++          it.small_sprite = pick_sprite ("small_dir", "directory");
++        }
++      else if (it.type < 0)
++        {
++          it.sprite = pick_sprite ("file_lxa", "file_xxx");
++          it.small_sprite = pick_sprite ("small_lxa", "small_xxx");
++        }
++      else
++        {
++          std::string h = hex3 (it.type);
++          it.sprite = pick_sprite ("file_" + h, "file_xxx");
++          it.small_sprite = pick_sprite ("small_" + h, "small_xxx");
++        }
++      it.text_w = text_width (it.name);
++      // Keep the selection across a refresh.
++      for (const item& o : old)
++        if (o.name == it.name)
++          it.selected = o.selected;
++    }
++}
++
++static void
++sort_items ()
++{
++  auto by_nm = [] (const item& a, const item& b)
++    { return lower (a.name) < lower (b.name); };
++  std::stable_sort (s_items.begin (), s_items.end (),
++                    [&] (const item& a, const item& b)
++    {
++      switch (s_sort)
++        {
++        case by_type:
++          {
++            int ka = a.app ? -3 : a.dir ? -2 : a.type;
++            int kb = b.app ? -3 : b.dir ? -2 : b.type;
++            if (ka != kb)
++              return ka < kb;
++            return by_nm (a, b);
++          }
++        case by_size:
++          if (a.dir != b.dir)
++            return a.dir;
++          if (a.size != b.size)
++            return a.size > b.size;
++          return by_nm (a, b);
++        case by_date:
++          {
++            unsigned long long ta = (static_cast<unsigned long long> (a.load & 0xFF) << 32) | a.exec;
++            unsigned long long tb = (static_cast<unsigned long long> (b.load & 0xFF) << 32) | b.exec;
++            if (ta != tb)
++              return ta > tb;
++            return by_nm (a, b);
++          }
++        default:
++          return by_nm (a, b);
++        }
++    });
++}
++
++// ---- layout ----
++
++static int s_col_type = 0, s_col_size = 0, s_col_date = 0;
++
++static void
++layout ()
++{
++  int widest = 0;
++  for (const item& it : s_items)
++    widest = std::max (widest, it.text_w);
++
++  switch (s_display)
++    {
++    case large_icons:
++      s_cell_w = std::min (std::max (widest + 24, 120), 360);
++      s_cell_h = 116;
++      break;
++    case small_icons:
++      s_cell_w = std::min (std::max (widest + 64, 200), 600);
++      s_cell_h = 44;
++      break;
++    case full_info:
++      s_col_type = std::min (std::max (widest + 64, 220), 600);
++      s_col_size = s_col_type + 200;
++      s_col_date = s_col_size + 180;
++      s_cell_w = s_col_date + 420;
++      s_cell_h = 44;
++      break;
++    }
++  s_cols = (s_display == full_info) ? 1 : std::max (1, (s_vis_w - 16) / s_cell_w);
++}
++
++// Work-area box of item K.
++static void
++item_box (int k, int& x0, int& y0, int& x1, int& y1)
++{
++  int r = k / s_cols, c = k % s_cols;
++  x0 = 8 + c * s_cell_w;
++  y1 = -8 - r * s_cell_h;
++  x1 = x0 + s_cell_w;
++  y0 = y1 - s_cell_h;
++}
++
++static int
++content_height ()
++{
++  int n = static_cast<int> (s_items.size ());
++  int rows = (n + s_cols - 1) / s_cols;
++  return rows * s_cell_h + 16;
++}
++
++static void
++set_extent_and_redraw ()
++{
++  if (! s_window)
++    return;
++  int st[10];
++  st[0] = s_window;
++  _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++  int vis_h = st[4] - st[2];
++  int h = std::max (content_height (), vis_h);
++  int w = std::max (s_display == full_info ? s_cell_w + 16 : 0, st[3] - st[1]);
++  int ext[4] = { 0, -h, w, 0 };
++  _swix (Wimp_SetExtent, _INR (0, 1), s_window, ext);
++  _swix (Wimp_ForceRedraw, _INR (0, 4), s_window, 0, -h, w, 0);
++}
++
++static void
++relayout ()
++{
++  layout ();
++  set_extent_and_redraw ();
++}
++
++// ---- drawing ----
++
++static void
++plot_icon (int x0, int y0, int x1, int y1, unsigned flags,
++           const std::string& text, const std::string& sprite)
++{
++  std::string valid = sprite.empty () ? "" : "S" + sprite;
++  std::vector<char> tbuf (text.begin (), text.end ());
++  tbuf.push_back ('\0');
++  std::vector<char> vbuf (valid.begin (), valid.end ());
++  vbuf.push_back ('\0');
++  int blk[8];
++  blk[0] = x0; blk[1] = y0; blk[2] = x1; blk[3] = y1;
++  blk[4] = static_cast<int> (flags);
++  blk[5] = reinterpret_cast<int> (tbuf.data ());
++  blk[6] = sprite.empty () ? -1 : reinterpret_cast<int> (vbuf.data ());
++  blk[7] = static_cast<int> (tbuf.size ());
++  _swix (Wimp_PlotIcon, _INR (1, 2), blk, 0);
++}
++
++static void
++draw_item (int k)
++{
++  const item& it = s_items[k];
++  int x0, y0, x1, y1;
++  item_box (k, x0, y0, x1, y1);
++  unsigned sel = it.selected ? (1u << 21) : 0;
++  const unsigned colours = 0x07000000u;       // black on white
++  switch (s_display)
++    {
++    case large_icons:
++      // Sprite at the top, name centred under it.
++      plot_icon (x0 + 4, y0 + 4, x1 - 4, y1 - 4,
++                 colours | 0x10B | sel, it.name, it.sprite);
++      break;
++    case small_icons:
++      // Small sprite on the left, name to its right.
++      plot_icon (x0 + 4, y0 + 2, x0 + 4 + 40 + it.text_w + 12, y1 - 2,
++                 colours | 0x113 | sel, it.name, it.small_sprite);
++      break;
++    case full_info:
++      plot_icon (x0 + 4, y0 + 2, x0 + 4 + 40 + it.text_w + 12, y1 - 2,
++                 colours | 0x113 | sel, it.name, it.small_sprite);
++      plot_icon (x0 + s_col_type, y0 + 2, x0 + s_col_size - 8, y1 - 2,
++                 colours | 0x111, type_name (it), "");
++      plot_icon (x0 + s_col_size, y0 + 2, x0 + s_col_date - 16, y1 - 2,
++                 colours | 0x311, size_text (it), "");   // right-justified
++      plot_icon (x0 + s_col_date, y0 + 2, x0 + s_cell_w, y1 - 2,
++                 colours | 0x111, date_text (it), "");
++      break;
++    }
++}
++
++static void
++redraw (int *block)
++{
++  _kernel_swi_regs r;
++  r.r[1] = reinterpret_cast<int> (block);
++  int more = _kernel_swi (Wimp_RedrawWindow, &r, &r) ? 0 : r.r[0];
++  while (more != 0)
++    {
++      // Clip rectangle in work-area coordinates.
++      int ox = block[1] - block[5], oy = block[4] - block[6];
++      int cx0 = block[7] - ox, cy0 = block[8] - oy;
++      int cx1 = block[9] - ox, cy1 = block[10] - oy;
++      for (int k = 0; k < static_cast<int> (s_items.size ()); k++)
++        {
++          int x0, y0, x1, y1;
++          item_box (k, x0, y0, x1, y1);
++          if (x1 < cx0 || x0 > cx1 || y1 < cy0 || y0 > cy1)
++            continue;
++          draw_item (k);
++        }
++      r.r[1] = reinterpret_cast<int> (block);
++      more = _kernel_swi (Wimp_GetRectangle, &r, &r) ? 0 : r.r[0];
++    }
++}
++
++static void
++redraw_item (int k)
++{
++  int x0, y0, x1, y1;
++  item_box (k, x0, y0, x1, y1);
++  _swix (Wimp_ForceRedraw, _INR (0, 4), s_window, x0, y0, x1, y1);
++}
++
++// ---- hit testing and selection ----
++
++static void
++screen_to_work (int sx, int sy, int& wx, int& wy)
++{
++  int st[10];
++  st[0] = s_window;
++  _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++  wx = sx - (st[1] - st[5]);
++  wy = sy - (st[4] - st[6]);
++}
++
++// The item under work-area point WX, WY (on its sprite or name), or -1.
++static int
++item_at (int wx, int wy)
++{
++  for (int k = 0; k < static_cast<int> (s_items.size ()); k++)
++    {
++      int x0, y0, x1, y1;
++      item_box (k, x0, y0, x1, y1);
++      if (wx < x0 || wx >= x1 || wy < y0 || wy >= y1)
++        continue;
++      if (s_display == large_icons)
++        {
++          // The sprite (68 wide, centred) or the name under it.
++          int cx = (x0 + x1) / 2;
++          int half = std::max (34, s_items[k].text_w / 2 + 4);
++          return (std::abs (wx - cx) <= half) ? k : -1;
++        }
++      int right = x0 + 4 + 40 + s_items[k].text_w + 12;
++      return (wx <= right) ? k : -1;
++    }
++  return -1;
++}
++
++static int
++selected_count ()
++{
++  int n = 0;
++  for (const item& it : s_items)
++    n += it.selected;
++  return n;
++}
++
++static int
++first_selected ()
++{
++  for (int k = 0; k < static_cast<int> (s_items.size ()); k++)
++    if (s_items[k].selected)
++      return k;
++  return -1;
++}
++
++static void
++select_only (int k)
++{
++  for (int i = 0; i < static_cast<int> (s_items.size ()); i++)
++    {
++      bool want = (i == k);
++      if (s_items[i].selected != want)
++        {
++          s_items[i].selected = want;
++          redraw_item (i);
++        }
++    }
++}
++
++static void
++select_all (bool on)
++{
++  for (int i = 0; i < static_cast<int> (s_items.size ()); i++)
++    if (s_items[i].selected != on)
++      {
++        s_items[i].selected = on;
++        redraw_item (i);
++      }
++}
++
++// ---- actions ----
++
++static void
++open_item (int k, bool shift)
++{
++  const item& it = s_items[k];
++  if (s_cb.open)
++    s_cb.open (full_path (it), it.dir, it.app, shift);
++}
++
++static void
++run (const std::string& cmd)
++{
++  if (s_cb.run)
++    s_cb.run (cmd);
++}
++
++static bool
++ends_with (const std::string& s, const std::string& e)
++{
++  return s.size () >= e.size ()
++         && s.compare (s.size () - e.size (), e.size (), e) == 0;
++}
++
++// Drag the selection out: to the Filer (copy), an editor, the console...
++static void
++start_drag_out (int k, int sx, int sy)
++{
++  // A sprite that follows the pointer (DragASprite), else a box.
++  int box[4] = { sx - 34, sy - 34, sx + 34, sy + 34 };
++  int bbox[4] = { -0x10000, -0x10000, 0x10000, 0x10000 };
++  const std::string& spr = (selected_count () > 1) ? std::string ("package")
++                                                   : s_items[k].sprite;
++  bool das = ! _swix (DragASprite_Start, _INR (0, 4), 0xC5, 1,
++                      spr.c_str (), box, bbox);
++  if (! das)
++    {
++      int d[10];
++      d[0] = s_window; d[1] = 5;               // drag a fixed box
++      d[2] = box[0]; d[3] = box[1]; d[4] = box[2]; d[5] = box[3];
++      d[6] = bbox[0]; d[7] = bbox[1]; d[8] = bbox[2]; d[9] = bbox[3];
++      _swix (Wimp_DragBox, _IN (1), d);
++    }
++  riscos_wimp::on_drag_end ([das] (int *)
++    {
++      if (das)
++        _swix (DragASprite_Stop, 0);
++      int ptr[5];
++      _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++      int w = ptr[3], icon = ptr[4];
++      if (w == s_window || w == -1)
++        return;
++      // Message_DataLoad for each selected object: the Filer copies,
++      // an editor loads, Octave's console runs or inserts.
++      for (const item& it : s_items)
++        {
++          if (! it.selected)
++            continue;
++          int m[64];
++          std::memset (m, 0, sizeof (m));
++          m[3] = 0;
++          m[4] = 3;                            // Message_DataLoad
++          m[5] = w; m[6] = icon; m[7] = ptr[0]; m[8] = ptr[1];
++          m[9] = static_cast<int> (it.size);
++          m[10] = it.app ? 0x2000 : it.dir ? 0x1000
++                  : (it.type < 0 ? 0xFFD : it.type);
++          std::string p = ro_path (it);
++          if (p.size () > 200)
++            continue;
++          std::strcpy (reinterpret_cast<char *> (&m[11]), p.c_str ());
++          m[0] = static_cast<int> ((44 + p.size () + 1 + 3) & ~3u);
++          _swix (Wimp_SendMessage, _INR (0, 3), 18, m, w, icon);
++        }
++    });
++}
++
++static void
++start_rubber_band (int sx, int sy, bool adjust)
++{
++  if (! adjust)
++    select_all (false);
++  int st[10];
++  st[0] = s_window;
++  _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++  int d[10];
++  d[0] = s_window; d[1] = 6;                   // rubber box
++  d[2] = sx; d[3] = sy; d[4] = sx; d[5] = sy;
++  d[6] = st[1]; d[7] = st[2]; d[8] = st[3]; d[9] = st[4];
++  _swix (Wimp_DragBox, _IN (1), d);
++  riscos_wimp::on_drag_end ([] (int *b)
++    {
++      int ax, ay, bx, by;
++      screen_to_work (std::min (b[0], b[2]), std::min (b[1], b[3]), ax, ay);
++      screen_to_work (std::max (b[0], b[2]), std::max (b[1], b[3]), bx, by);
++      for (int k = 0; k < static_cast<int> (s_items.size ()); k++)
++        {
++          int x0, y0, x1, y1;
++          item_box (k, x0, y0, x1, y1);
++          if (x1 < ax || x0 > bx || y1 < ay || y0 > by)
++            continue;
++          if (! s_items[k].selected)
++            {
++              s_items[k].selected = true;
++              redraw_item (k);
++            }
++        }
++    });
++}
++
++// ---- menu ----
++
++static std::vector<riscos_wimp::menu_item>
++build_menu ()
++{
++  using riscos_wimp::menu_item;
++  auto mi = [] (const std::string& t, bool shaded = false, bool sep = false,
++                bool tick = false)
++    {
++      menu_item m;
++      m.text = t;
++      m.shaded = shaded;
++      m.separator_after = sep;
++      m.ticked = tick;
++      return m;
++    };
++  auto field = [&] (const std::string& t, const std::string& title,
++                    const std::string& v, bool shaded = false,
++                    bool sep = false)
++    {
++      menu_item m = mi (t, shaded, sep);
++      menu_item f;
++      f.text = title;
++      f.writable = true;
++      f.value = v;
++      m.sub.push_back (f);
++      return m;
++    };
++
++  menu_item display = mi ("Display");
++  display.sub = {
++    mi ("Large icons", false, false, s_display == large_icons),
++    mi ("Small icons", false, false, s_display == small_icons),
++    mi ("Full info", false, true, s_display == full_info),
++    mi ("Sort by name", false, false, s_sort == by_name),
++    mi ("Sort by type", false, false, s_sort == by_type),
++    mi ("Sort by size", false, false, s_sort == by_size),
++    mi ("Sort by date", false, false, s_sort == by_date)
++  };
++
++  int nsel = selected_count ();
++  int k = first_selected ();
++  std::string what = nsel == 0 ? "File ''" : nsel == 1
++                     ? "File '" + s_items[k].name + "'" : "Selection";
++  bool one = (nsel == 1);
++  bool mfile = one && ! s_items[k].dir && ends_with (s_items[k].name, ".m");
++  bool dir = one && s_items[k].dir;
++  menu_item file = mi (what, nsel == 0);
++  menu_item del = mi ("Delete", nsel == 0);
++  del.sub.push_back (mi (nsel > 1 ? "Delete them all" : "Delete it"));
++  file.sub = {
++    mi ("Open", ! one),
++    mi ("Edit as text", ! one || dir),
++    mi ("Run script", ! mfile),
++    mi ("Load data", ! one || dir),
++    mi ("Make current folder", ! dir, true),
++    field ("Rename", "New name", one ? s_items[k].name : "", ! one),
++    del
++  };
++
++  return {
++    display,
++    file,
++    mi ("Select all  ^A"),
++    mi ("Clear selection  ^Z", nsel == 0, true),
++    field ("New script", "File name", "untitled.m"),
++    field ("New directory", "Name", "Directory", false, true),
++    mi ("Open parent"),
++    mi ("Open in Filer"),
++    mi ("Refresh")
++  };
++}
++
++static void
++menu_action (const std::vector<int>& p, const std::string& w)
++{
++  int k = first_selected ();
++  int nsel = selected_count ();
++  switch (p[0])
++    {
++    case 0:
++      if (p.size () < 2)
++        break;
++      if (p[1] <= 2)
++        s_display = static_cast<display_mode> (p[1]);
++      else
++        {
++          s_sort = static_cast<sort_mode> (p[1] - 3);
++          sort_items ();
++        }
++      relayout ();
++      break;
++    case 1:
++      if (p.size () < 2 || nsel == 0)
++        break;
++      switch (p[1])
++        {
++        case 0: if (k >= 0) open_item (k, false); break;
++        case 1:
++          if (k >= 0)
++            run ("edit " + quote (full_path (s_items[k])));
++          break;
++        case 2:
++          if (k >= 0)
++            run ("run (" + quote (full_path (s_items[k])) + ")");
++          break;
++        case 3:
++          if (k >= 0)
++            run ("load (" + quote (full_path (s_items[k])) + ")");
++          break;
++        case 4:
++          if (k >= 0)
++            run ("cd " + quote (full_path (s_items[k])));
++          break;
++        case 5:
++          if (k >= 0 && ! w.empty () && w != s_items[k].name)
++            {
++              std::string to = (s_dir.back () == '/' ? s_dir : s_dir + "/") + w;
++              run ("rename (" + quote (full_path (s_items[k])) + ", "
++                   + quote (to) + ")");
++            }
++          break;
++        case 6:
++          if (p.size () > 2)
++            {
++              std::string cmd;
++              for (const item& it : s_items)
++                if (it.selected)
++                  cmd += (it.dir ? "rmdir (" : "delete (")
++                         + quote (full_path (it)) + "); ";
++              run (cmd);
++            }
++          break;
++        }
++      break;
++    case 2: select_all (true); break;
++    case 3: select_all (false); break;
++    case 4:
++      if (! w.empty ())
++        {
++          std::string f = ends_with (w, ".m") ? w : w + ".m";
++          std::string to = (s_dir.back () == '/' ? s_dir : s_dir + "/") + f;
++          run ("fclose (fopen (" + quote (to) + ", 'a')); edit "
++               + quote (to) + ";");
++        }
++      break;
++    case 5:
++      if (! w.empty ())
++        run ("mkdir (" + quote ((s_dir.back () == '/' ? s_dir : s_dir + "/") + w)
++             + ")");
++      break;
++    case 6: run ("cd .."); break;
++    case 7:
++      {
++        std::string cmd = "Filer_OpenDir " + s_ro_dir;
++        _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++      }
++      break;
++    case 8: refresh (); break;
++    }
++}
++
++// ---- events ----
++
++static bool
++window_event (int reason, int *block)
++{
++  switch (reason)
++    {
++    case 1:
++      redraw (block);
++      return true;
++
++    case 2:                                    // Open: reflow on resize
++      {
++        _swix (Wimp_OpenWindow, _INR (1, 2), block, 0);
++        int w = block[3] - block[1];
++        if (w != s_vis_w)
++          {
++            s_vis_w = w;
++            int old_cols = s_cols;
++            layout ();
++            if (s_cols != old_cols)
++              set_extent_and_redraw ();
++          }
++      }
++      return true;
++
++    case 3:
++      _swix (Wimp_CloseWindow, _IN (1), block);
++      return true;
++
++    case 6:                                    // x, y, buttons, window, icon
++      {
++        int wx, wy;
++        screen_to_work (block[0], block[1], wx, wy);
++        int k = item_at (wx, wy);
++        int b = block[2];
++        if (b & 2)                             // Menu
++          {
++            s_menu_item = k;
++            s_menu_selected_it = false;
++            if (k >= 0 && selected_count () == 0)
++              {
++                s_items[k].selected = true;    // as the Filer does
++                s_menu_selected_it = true;
++                redraw_item (k);
++              }
++            riscos_wimp::open_menu ("Filer", build_menu (), block[0] - 64,
++                                    block[1], [] (const std::vector<int>& p,
++                                                  const std::string& w)
++                                    { menu_action (p, w); });
++          }
++        else if (b & 4)                        // Select double-click
++          {
++            if (k >= 0)
++              open_item (k, shift_held ());
++          }
++        else if (b & 1)                        // Adjust double-click
++          {
++            if (k >= 0)
++              {
++                open_item (k, shift_held ());
++                // The Filer closes the window on an Adjust double-click
++                // into a directory; we just follow the folder.
++              }
++          }
++        else if (b & 0x400)                    // Select click
++          {
++            if (k < 0)
++              select_all (false);
++            else if (! s_items[k].selected)
++              select_only (k);
++          }
++        else if (b & 0x100)                    // Adjust click: toggle
++          {
++            if (k >= 0)
++              {
++                s_items[k].selected = ! s_items[k].selected;
++                redraw_item (k);
++              }
++          }
++        else if (b & 0x50)                     // drag (Select or Adjust)
++          {
++            if (k >= 0)
++              {
++                if (! s_items[k].selected)
++                  select_only (k);
++                start_drag_out (k, block[0], block[1]);
++              }
++            else
++              start_rubber_band (block[0], block[1], (b & 0x10) != 0);
++          }
++      }
++      return true;
++
++    case 8:                                    // keys: ^A, ^Z
++      if (block[6] == 1)
++        select_all (true);
++      else if (block[6] == 26)
++        select_all (false);
++      else
++        return false;
++      return true;
++
++    case 17:                                   // a file dropped here: copy
++      {
++        const char *src = reinterpret_cast<const char *> (&block[11]);
++        char ux[1024];
++        if (__unixify_std (src, ux, sizeof (ux), block[10]))
++          {
++            std::string to = s_dir;
++            run ("copyfile (" + quote (ux) + ", " + quote (to)
++                 + ")");
++          }
++        block[3] = block[2];
++        block[4] = 4;                          // Message_DataLoadAck
++        _swix (Wimp_SendMessage, _INR (0, 2), 17, block, block[1]);
++      }
++      return true;
++
++    default:
++      return false;
++    }
++}
++
++// ---- public ----
++
++bool
++create (const callbacks& cb)
++{
++  if (! riscos_wimp::active () || s_window)
++    return s_window != 0;
++  s_cb = cb;
++
++  int x = 60, y = 640, w = 1000, h = 560;
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[0] = x; def[1] = y; def[2] = x + w; def[3] = y + h;
++  def[6] = -1;
++  def[7] = static_cast<int> (0xBF000002u);    // Filer: no horizontal bar
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 0;
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -h; def[12] = w; def[13] = 0;
++  def[14] = 0x0000013D;
++  def[15] = 10 << 12;                          // click, drag, double-click
++  def[16] = 1;
++  def[17] = (120 << 16) | 300;
++  def[18] = reinterpret_cast<int> (s_title);
++  def[19] = -1;
++  def[20] = sizeof (s_title);
++  def[21] = 0;
++  if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &s_window))
++    {
++      s_window = 0;
++      return false;
++    }
++  s_vis_w = w;
++  riscos_wimp::add_window (s_window, window_event);
++  return true;
++}
++
++void
++set_directory (const std::string& unix_dir)
++{
++  if (! s_window)
++    return;
++  bool same = (unix_dir == s_dir);
++  s_dir = unix_dir;
++  char ro[1024];
++  int ft = 0;
++  if (__riscosify_std (unix_dir.c_str (), 0, ro, sizeof (ro), &ft))
++    s_ro_dir = ro;
++  else
++    s_ro_dir = unix_dir;
++  while (s_ro_dir.size () > 1 && s_ro_dir.back () == '.')
++    s_ro_dir.pop_back ();
++  std::snprintf (s_title, sizeof (s_title), "%s", s_ro_dir.c_str ());
++  if (! same)
++    s_items.clear ();
++  read_directory ();
++  sort_items ();
++  layout ();
++  set_extent_and_redraw ();
++  // The title bar.
++  _swix (Wimp_ForceRedraw, _INR (0, 2), s_window, 0x4B534154, 3);
++}
++
++void
++refresh ()
++{
++  if (! s_window)
++    return;
++  int st[10];
++  st[0] = s_window;
++  if (_swix (Wimp_GetWindowState, _INR (1, 2), st, 0) || ! (st[8] & (1 << 16)))
++    return;                                    // closed: read when shown
++  read_directory ();
++  sort_items ();
++  relayout ();
++}
++
++void
++show ()
++{
++  if (! s_window)
++    return;
++  int st[10];
++  st[0] = s_window;
++  _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++  st[7] = -1;
++  _swix (Wimp_OpenWindow, _INR (1, 2), st, 0);
++  s_vis_w = st[3] - st[1];
++  read_directory ();
++  sort_items ();
++  relayout ();
++}
++
++OCTAVE_END_NAMESPACE(riscos_filer)
++
++OCTAVE_END_NAMESPACE(octave)
++
++#else
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++OCTAVE_BEGIN_NAMESPACE(riscos_filer)
++bool create (const callbacks&) { return false; }
++void set_directory (const std::string&) { }
++void refresh () { }
++void show () { }
++OCTAVE_END_NAMESPACE(riscos_filer)
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/liboctave/util/riscos-filer.h b/liboctave/util/riscos-filer.h
+new file mode 100644
+index 0000000..0e8351f
+--- /dev/null
++++ b/liboctave/util/riscos-filer.h
+@@ -0,0 +1,51 @@
++////////////////////////////////////////////////////////////////////////
++//
++// RISC OS desktop front end: a Filer-style file browser window.
++//
++// Shows a directory the way the RISC OS Filer does: file type sprites
++// from the Wimp sprite pool, large icons, small icons or full info,
++// sorted by name, type, size or date; click, Adjust-click and drag a box
++// to select; double-click to open; drag files out to the Filer or other
++// applications, drop files in to copy them here.  What "open", "run" and
++// the rest mean is up to the interpreter side, through the callbacks.
++//
++////////////////////////////////////////////////////////////////////////
++
++#if ! defined (octave_riscos_filer_h)
++#define octave_riscos_filer_h 1
++
++#include "octave-config.h"
++
++#include <functional>
++#include <string>
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++OCTAVE_BEGIN_NAMESPACE(riscos_filer)
++
++struct callbacks
++{
++  // Double-click (SHIFT held: the Filer's "other" action).
++  std::function<void (const std::string& unix_path, bool dir, bool app,
++                      bool shift)> open;
++  // An Octave command to run at the prompt.
++  std::function<void (const std::string& cmd)> run;
++};
++
++// Create the window (not opened).  Returns false outside the desktop.
++extern OCTAVE_API bool create (const callbacks& cb);
++
++// The directory shown (a Unix-style path, as Octave's pwd gives it).
++extern OCTAVE_API void set_directory (const std::string& unix_dir);
++
++// Read the directory again.
++extern OCTAVE_API void refresh ();
++
++// Open the window at the front.
++extern OCTAVE_API void show ();
++
++OCTAVE_END_NAMESPACE(riscos_filer)
++
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 41c23ab..b11cccb 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -41,6 +41,7 @@
+ 
+ #include <atomic>
+ #include <cstdarg>
++#include <cctype>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -99,6 +100,7 @@ static bool s_out_dirty = false;
+ static unsigned int s_last_refresh = 0;
+ 
+ static std::map<int, window_handler> s_windows;
++static std::function<void (int *)> s_drag_end;      // a window's drag
+ static std::vector<std::function<void ()>> s_idle;
+ 
+ // timer polls during computations
+@@ -141,6 +143,26 @@ static const int s_menu_max = 10;
+ alignas (4) static char s_menu_block[28 + 24 * s_menu_max];
+ static int s_menu_x = 0;
+ static int menu_items () { return 3 + static_cast<int> (s_menu_extra.size ()); }
++
++// The console's Menu-click menu (set by the interpreter side).
++static text_menu_builder s_console_menu_build;
++static text_menu_action s_console_menu_act;
++
++// The menu open now: 0 the icon bar menu, 1 one made by open_menu.
++static int s_menu_kind = 0;
++
++// Blocks and buffers of the open_menu menu (kept until the next one).
++struct built_menu
++{
++  std::deque<std::vector<int>> blocks;         // deque: stable addresses
++  std::deque<std::vector<char>> buffers;
++  std::vector<int> *root = nullptr;
++  // writable leaves: path -> buffer
++  std::map<std::vector<int>, std::vector<char> *> fields;
++  menu_handler handler;
++  int x = 0, y = 0;
++};
++static built_menu s_built;
+ static int menu_height () { return 96 + menu_items () * 44; }
+ 
+ // Commands read so far (to notice when the workspace may have changed).
+@@ -315,6 +337,185 @@ columns ()
+   return c < 20 ? 20 : c;
+ }
+ 
++// ---------------------------------------------------------------------
++// Selection and clipboard
++
++static bool s_sel = false;                     // something is selected
++static int s_sel_l0 = 0, s_sel_c0 = 0;         // anchor
++static int s_sel_l1 = 0, s_sel_c1 = 0;         // other end
++static bool s_dragging = false;
++
++static std::string s_clip;                     // what we put on the clipboard
++static bool s_own_clip = false;
++static int s_save_ref = 0;                     // our DataSave (clipboard)
++static int s_paste_ack_ref = 0;                // our DataSaveAck (paste)
++static int s_request_ref = 0;                  // our DataRequest
++static std::string s_pending_tail;             // pasted text after the last newline
++
++static bool
++before (int l0, int c0, int l1, int c1)
++{
++  return l0 < l1 || (l0 == l1 && c0 < c1);
++}
++
++// The selection as [start, end), or false.
++static bool
++selection (int& la, int& ca, int& lb, int& cb)
++{
++  if (! s_sel)
++    return false;
++  la = s_sel_l0; ca = s_sel_c0; lb = s_sel_l1; cb = s_sel_c1;
++  if (before (lb, cb, la, ca))
++    {
++      std::swap (la, lb);
++      std::swap (ca, cb);
++    }
++  return before (la, ca, lb, cb);
++}
++
++// Columns of line I that are selected: [a, b), b = -1 to the end.
++static bool
++selected_cols (int i, int& a, int& b)
++{
++  int la, ca, lb, cb;
++  if (! selection (la, ca, lb, cb) || i < la || i > lb)
++    return false;
++  a = (i == la ? ca : 0);
++  b = (i == lb ? cb : -1);
++  return true;
++}
++
++static void
++paint_text (const std::string& t, int x, int y, unsigned bg)
++{
++  if (t.empty ())
++    return;
++  _kernel_oserror *e = nullptr;
++  if (s_font)
++    {
++      _swix (ColourTrans_SetFontColours, _INR (0, 3), s_font, bg,
++             0x00000000, 14);
++      e = _swix (Font_Paint, _INR (0, 4), s_font, t.c_str (), 0x110, x, y);
++    }
++  if (! s_font || e)
++    {
++      _swix (Wimp_TextOp, _INR (0, 2), 0, 0x00000000, bg);
++      _swix (Wimp_TextOp, _INR (0, 5), 2, t.c_str (), -1, -1, x, y);
++    }
++}
++
++static const unsigned sel_colour = 0xFFD8B000;     // light blue (BBGGRR00)
++
++// Line I of the console with its baseline at Y, the selection highlighted.
++static void
++paint_console_line (int i, const std::string& t, int ox, int oy)
++{
++  int x0 = ox + s_margin;
++  int y = oy - (i + 1) * s_lh + s_desc;
++  int a, b;
++  if (! selected_cols (i, a, b))
++    {
++      paint_text (t, x0, y, 0xFFFFFF00);
++      return;
++    }
++  int len = static_cast<int> (t.size ());
++  int bb = (b < 0 ? len : std::min (b, len));
++  int aa = std::min (a, len);
++
++  // The highlight: to the right edge when the selection runs on.
++  int hx0 = x0 + a * s_cw;
++  int hx1 = (b < 0 ? ox + 8192 : x0 + b * s_cw);
++  if (hx1 > hx0)
++    {
++      _swix (ColourTrans_SetGCOL, _IN (0) | _INR (3, 4), sel_colour, 0, 0);
++      _swix (OS_Plot, _INR (0, 2), 4, hx0, oy - (i + 1) * s_lh);
++      _swix (OS_Plot, _INR (0, 2), 101, hx1 - 1, oy - i * s_lh - 1);
++    }
++  paint_text (t.substr (0, aa), x0, y, 0xFFFFFF00);
++  paint_text (t.substr (aa, bb - aa), x0 + aa * s_cw, y, sel_colour);
++  paint_text (t.substr (bb), x0 + bb * s_cw, y, 0xFFFFFF00);
++}
++
++static std::string line_text (int i);
++static int total_lines ();
++
++static std::string
++selected_text ()
++{
++  int la, ca, lb, cb;
++  if (! selection (la, ca, lb, cb))
++    return "";
++  std::string r;
++  for (int i = la; i <= lb && i < total_lines (); i++)
++    {
++      std::string t = line_text (i);
++      int a = (i == la ? ca : 0);
++      int b = (i == lb ? cb : static_cast<int> (t.size ()));
++      a = std::min (a, static_cast<int> (t.size ()));
++      b = std::min (b, static_cast<int> (t.size ()));
++      if (b > a)
++        r += t.substr (a, b - a);
++      if (i < lb)
++        r += "\n";
++    }
++  return r;
++}
++
++static void
++redraw_console_all ()
++{
++  _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -0x1000000, 8192, 0);
++}
++
++// Line and column under screen point X, Y.
++static void
++console_pos (int x, int y, int& line, int& col)
++{
++  int st[10];
++  st[0] = s_console;
++  _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++  int ox = st[1] - st[5];
++  int oy = st[4] - st[6];
++  line = (oy - y) / s_lh;
++  if (line < 0)
++    line = 0;
++  if (line > total_lines () - 1)
++    line = total_lines () - 1;
++  col = (x - ox - s_margin + s_cw / 2) / s_cw;
++  if (col < 0)
++    col = 0;
++}
++
++static void
++claim_clipboard ()
++{
++  int m[6];
++  m[0] = 24; m[3] = 0; m[4] = 15;              // Message_ClaimEntity
++  m[5] = 4;                                    // the clipboard
++  _swix (Wimp_SendMessage, _INR (0, 2), 17, m, 0);
++  s_own_clip = true;
++}
++
++static void insert_pasted (const std::string& text);
++
++static void
++request_paste ()
++{
++  if (s_own_clip)
++    {
++      insert_pasted (s_clip);
++      return;
++    }
++  int m[12];
++  m[0] = 48; m[3] = 0; m[4] = 16;              // Message_DataRequest
++  m[5] = s_console; m[6] = -1; m[7] = 0; m[8] = 0;
++  m[9] = 4;                                    // from the clipboard
++  m[10] = 0xFFF;                               // text
++  m[11] = -1;
++  _swix (Wimp_SendMessage, _INR (0, 2), 17, m, 0);
++  s_request_ref = m[2];
++}
++
+ static void
+ console_redraw (int *block)
+ {
+@@ -342,32 +543,10 @@ console_redraw (int *block)
+       if (last > n - 1)
+         last = n - 1;
+ 
+-      if (s_font)
+-        _swix (ColourTrans_SetFontColours, _INR (0, 3), s_font,
+-               0xFFFFFF00, 0x00000000, 14);
+-      else
+-        _swix (Wimp_TextOp, _INR (0, 2), 0, 0x00000000, 0xFFFFFF00);
+       dbg ("redraw: clip y %d..%d, origin %d,%d, lines %d..%d of %d",
+            clip_y0, clip_y1, ox, oy, first, last, n);
+       for (int i = first; i <= last; i++)
+-        {
+-          std::string t = line_text (i);
+-          if (t.empty ())
+-            continue;
+-          int y = oy - (i + 1) * s_lh + s_desc;
+-          _kernel_oserror *e = nullptr;
+-          if (s_font)
+-            e = _swix (Font_Paint, _INR (0, 4), s_font, t.c_str (), 0x110,
+-                       ox + s_margin, y);
+-          if (! s_font || e)
+-            {
+-              if (e)
+-                dbg ("Font_Paint: %s", e->errmess);
+-              // the desktop font instead
+-              _swix (Wimp_TextOp, _INR (0, 5), 2, t.c_str (), -1, -1,
+-                     ox + s_margin, y);
+-            }
+-        }
++        paint_console_line (i, line_text (i), ox, oy);
+ 
+       r.r[1] = reinterpret_cast<int> (block);
+       more = _kernel_swi (Wimp_GetRectangle, &r, &r) ? 0 : r.r[0];
+@@ -610,6 +789,17 @@ key_pressed (int key)
+           s_cursor = 0;
+         }
+     }
++  else if (key == 3)                           // Ctrl-C: copy
++    {
++      std::string t = selected_text ();
++      if (! t.empty ())
++        {
++          s_clip = t;
++          claim_clipboard ();
++        }
++    }
++  else if (key == 22)                          // Ctrl-V: paste
++    request_paste ();
+   else if (key == 8 || key == 127)             // Backspace, Delete
+     {
+       if (s_cursor > 0)
+@@ -694,10 +884,66 @@ run_command (const std::string& cmd)
+       set_input (cmd);
+       s_line_ready = true;
+     }
++
+   else
+     s_pending_cmds.push_back (cmd);
+ }
+ 
++// Pasted text: whole lines run one after another (like pasting into a
++// terminal), what follows the last newline stays on the command line.
++static void
++insert_pasted (const std::string& text_in)
++{
++  std::string text;
++  for (char c : text_in)
++    if (c != '\r')
++      text += (c == '\t' ? ' ' : c);
++  std::vector<std::string> parts;
++  std::size_t b = 0;
++  for (;;)
++    {
++      std::size_t e = text.find ('\n', b);
++      if (e == std::string::npos)
++        {
++          parts.push_back (text.substr (b));
++          break;
++        }
++      parts.push_back (text.substr (b, e - b));
++      b = e + 1;
++    }
++
++  std::string before = s_input.substr (0, s_cursor);
++  std::string after = s_input.substr (s_cursor);
++  if (parts.size () == 1)
++    {
++      s_input = before + parts[0] + after;
++      s_cursor += parts[0].size ();
++    }
++  else
++    {
++      std::string first = before + parts[0];
++      std::string tail = parts.back () + after;
++      if (s_reading)
++        {
++          s_input = first;
++          s_cursor = first.size ();
++          s_line_ready = true;
++        }
++      else
++        s_pending_cmds.push_back (first);
++      for (std::size_t k = 1; k + 1 < parts.size (); k++)
++        s_pending_cmds.push_back (parts[k]);
++      if (s_reading)
++        s_pending_tail = tail;
++      else
++        {
++          s_input = tail;
++          s_cursor = tail.size ();
++        }
++    }
++  console_refresh (true);
++}
++
+ static void
+ data_load (int *blk)
+ {
+@@ -743,7 +989,7 @@ poll_once (bool block_wait)
+ 
+   static int blk[64];
+   _kernel_swi_regs r;
+-  r.r[0] = (block_wait ? 1 : 0);               // nulls only when not waiting
++  r.r[0] = (block_wait && ! s_dragging ? 1 : 0);   // nulls: not waiting, or dragging
+   r.r[1] = reinterpret_cast<int> (blk);
+   int reason = swi_r0 (Wimp_Poll, r);
+   if (s_dbg && s_dbg_events < 300 && reason != 0)
+@@ -753,6 +999,29 @@ poll_once (bool block_wait)
+            blk[0], s_console);
+     }
+ 
++  // While dragging a selection: follow the pointer.
++  if (s_dragging && (reason == 0 || reason == 7))
++    {
++      int ptr[5];
++      _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++      int line, col;
++      console_pos (ptr[0], ptr[1], line, col);
++      if (line != s_sel_l1 || col != s_sel_c1)
++        {
++          s_sel_l1 = line;
++          s_sel_c1 = col;
++          redraw_console_all ();
++        }
++      if (reason == 7)                         // User_Drag_Box: done
++        s_dragging = false;
++    }
++  else if (reason == 7 && s_drag_end)
++    {
++      std::function<void (int *)> f = s_drag_end;
++      s_drag_end = nullptr;
++      f (blk);
++    }
++
+   switch (reason)
+     {
+     case 1:                                    // Redraw_Window_Request
+@@ -809,6 +1078,7 @@ poll_once (bool block_wait)
+             if (blk[2] & 2)
+               {
+                 s_menu_x = blk[0] - 64;
++                s_menu_kind = 0;
+                 _swix (Wimp_CreateMenu, _INR (1, 3), s_menu_block,
+                        s_menu_x, menu_height ());
+               }
+@@ -816,7 +1086,68 @@ poll_once (bool block_wait)
+               open_console ();
+           }
+         else if (w == s_console)
+-          console_refresh (false);             // puts the caret back
++          {
++            if ((blk[2] & 2) && s_console_menu_build)
++              {
++                text_menu_action act = s_console_menu_act;
++                open_menu ("Octave", s_console_menu_build (-1),
++                           blk[0] - 64, blk[1],
++                           [act] (const std::vector<int>& path,
++                                  const std::string& written)
++                           { if (act) act (-1, path, written); });
++              }
++            else
++              {
++                int line, col;
++                console_pos (blk[0], blk[1], line, col);
++                int b = blk[2];
++                if (b & 0x400)                 // Select click: start here
++                  {
++                    if (s_sel)
++                      redraw_console_all ();
++                    s_sel = false;
++                    s_sel_l0 = s_sel_l1 = line;
++                    s_sel_c0 = s_sel_c1 = col;
++                    console_refresh (false);   // puts the caret back
++                  }
++                else if (b & 0x40)             // Select drag: select
++                  {
++                    s_sel = true;
++                    s_dragging = true;
++                    int d[10];
++                    d[0] = s_console; d[1] = 7;          // drag a point
++                    d[2] = d[4] = blk[0]; d[3] = d[5] = blk[1];
++                    d[6] = -0x10000; d[7] = -0x10000;
++                    d[8] = 0x10000; d[9] = 0x10000;
++                    _swix (Wimp_DragBox, _IN (1), d);
++                  }
++                else if (b & 0x100)            // Adjust click: extend
++                  {
++                    s_sel = true;
++                    s_sel_l1 = line;
++                    s_sel_c1 = col;
++                    redraw_console_all ();
++                  }
++                else if (b & 4)                // double-click: a word
++                  {
++                    std::string t = line_text (line);
++                    int a = std::min (col, static_cast<int> (t.size ()));
++                    int e = a;
++                    auto wordch = [] (char c)
++                      { return std::isalnum (static_cast<unsigned char> (c))
++                               || c == '_' || c == '.'; };
++                    while (a > 0 && wordch (t[a - 1]))
++                      a--;
++                    while (e < static_cast<int> (t.size ()) && wordch (t[e]))
++                      e++;
++                    s_sel = (e > a);
++                    s_sel_l0 = s_sel_l1 = line;
++                    s_sel_c0 = a;
++                    s_sel_c1 = e;
++                    redraw_console_all ();
++                  }
++              }
++          }
+         else
+           {
+             auto it = s_windows.find (w);
+@@ -838,6 +1169,26 @@ poll_once (bool block_wait)
+       break;
+ 
+     case 9:                                    // Menu_Selection
++      if (s_menu_kind == 1)
++        {
++          std::vector<int> path;
++          for (int k = 0; k < 16 && blk[k] != -1; k++)
++            path.push_back (blk[k]);
++          int ptr[5];
++          _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++          std::string written;
++          auto f = s_built.fields.find (path);
++          if (f != s_built.fields.end ())
++            written = f->second->data ();
++          // The handler may open another menu: take a copy first.
++          menu_handler h = s_built.handler;
++          if (! path.empty () && h)
++            h (path, written);
++          if ((ptr[2] & 1) && s_menu_kind == 1 && s_built.root)
++            _swix (Wimp_CreateMenu, _INR (1, 3), s_built.root->data (),
++                   s_built.x, s_built.y);
++          break;
++        }
+       {
+         int item = blk[0];
+         int buttons = 0;
+@@ -864,9 +1215,93 @@ poll_once (bool block_wait)
+     case 18:                                   // User_Message_Recorded
+       if (blk[4] == 0)                         // Message_Quit
+         s_quit = true;
++      else if (blk[4] == 15)                   // Message_ClaimEntity
++        {
++          if ((blk[5] & 4) && blk[1] != s_task)
++            s_own_clip = false;                // someone else's clipboard
++        }
++      else if (blk[4] == 16)                   // Message_DataRequest
++        {
++          if ((blk[9] & 4) && s_own_clip && blk[1] != s_task)
++            {
++              // Offer the clipboard: DataSave to whoever asked.
++              int m[64];
++              std::memset (m, 0, sizeof (m));
++              m[3] = blk[2];
++              m[4] = 1;                        // Message_DataSave
++              m[5] = blk[5]; m[6] = blk[6]; m[7] = blk[7]; m[8] = blk[8];
++              m[9] = static_cast<int> (s_clip.size ());
++              m[10] = 0xFFF;
++              std::strcpy (reinterpret_cast<char *> (&m[11]), "Clipboard");
++              m[0] = (44 + 10 + 3) & ~3;
++              _swix (Wimp_SendMessage, _INR (0, 2), 18, m, blk[1]);
++              s_save_ref = m[2];
++            }
++        }
++      else if (blk[4] == 2                     // Message_DataSaveAck
++               && blk[3] == s_save_ref && s_save_ref)
++        {
++          // Write the clipboard where they asked, then DataLoad.
++          const char *ro = reinterpret_cast<const char *> (&blk[11]);
++          char ux[1024];
++          if (__unixify_std (ro, ux, sizeof (ux), 0xFFF))
++            {
++              if (std::FILE *f = std::fopen (ux, "w"))
++                {
++                  std::fwrite (s_clip.data (), 1, s_clip.size (), f);
++                  std::fclose (f);
++                  _swix (OS_File, _INR (0, 2), 18, ro, 0xFFF);
++                  blk[3] = blk[2];
++                  blk[4] = 3;                  // Message_DataLoad
++                  blk[9] = static_cast<int> (s_clip.size ());
++                  _swix (Wimp_SendMessage, _INR (0, 2), 18, blk, blk[1]);
++                }
++            }
++          s_save_ref = 0;
++        }
++      else if (blk[4] == 1                     // Message_DataSave
++               && blk[10] == 0xFFF
++               && (blk[5] == s_console || blk[3] == s_request_ref))
++        {
++          // Text for us (a paste, or a clipping dragged in): <Wimp$Scrap>.
++          blk[3] = blk[2];
++          blk[4] = 2;                          // Message_DataSaveAck
++          blk[9] = -1;                         // not a safe place
++          std::strcpy (reinterpret_cast<char *> (&blk[11]), "<Wimp$Scrap>");
++          blk[0] = (44 + 13 + 3) & ~3;
++          _swix (Wimp_SendMessage, _INR (0, 2), 17, blk, blk[1]);
++          s_paste_ack_ref = blk[2];
++          s_request_ref = 0;
++        }
++      else if (blk[4] == 3                     // Message_DataLoad
++               && s_paste_ack_ref && blk[3] == s_paste_ack_ref)
++        {
++          const char *ro = reinterpret_cast<const char *> (&blk[11]);
++          char ux[1024];
++          std::string text;
++          if (__unixify_std (ro, ux, sizeof (ux), 0xFFF))
++            {
++              if (std::FILE *f = std::fopen (ux, "r"))
++                {
++                  char buf[4096];
++                  std::size_t n;
++                  while ((n = std::fread (buf, 1, sizeof (buf), f)) > 0)
++                    text.append (buf, n);
++                  std::fclose (f);
++                }
++              std::remove (ux);
++            }
++          blk[3] = blk[2];
++          blk[4] = 4;                          // Message_DataLoadAck
++          _swix (Wimp_SendMessage, _INR (0, 2), 17, blk, blk[1]);
++          s_paste_ack_ref = 0;
++          insert_pasted (text);
++        }
+       else if (blk[4] == 3                     // Message_DataLoad
+                && (blk[5] == s_console || blk[5] == -2))
+         data_load (blk);
++      else if (blk[4] == 3 && s_windows.count (blk[5]))
++        s_windows[blk[5]] (17, blk);           // a drop on one of ours
+       break;
+ 
+     default:
+@@ -945,8 +1380,14 @@ read_line (const std::string& prompt, bool& eof)
+       const char *t = std::getenv ("Octave$WimpTimer");
+       if (! t || std::string (t) != "0")
+         {
+-          if (pthread_create (&s_ticker, nullptr, ticker, nullptr) == 0)
++          // On core 0 with the interpreter, not on an MWC worker: it only
++          // sets flags, and a worker thread made the join at exit fault.
++          pthread_attr_t attr;
++          pthread_attr_init (&attr);
++          pthread_attr_setmwc_np (&attr, 0);
++          if (pthread_create (&s_ticker, &attr, ticker, nullptr) == 0)
+             s_ticker_running = true;
++          pthread_attr_destroy (&attr);
+         }
+ 
+       s_hook_installed = true;
+@@ -970,6 +1411,11 @@ read_line (const std::string& prompt, bool& eof)
+       s_pending_cmds.pop_front ();
+       s_line_ready = true;
+     }
++  else if (! s_pending_tail.empty ())
++    {
++      set_input (s_pending_tail);
++      s_pending_tail.clear ();
++    }
+ 
+   while (! s_line_ready && ! s_quit)
+     {
+@@ -1018,6 +1464,9 @@ struct text_window
+   std::vector<std::string> lines;
+   int width = 0;                               // OS units
+   text_click_handler click;
++  std::string menu_title;
++  text_menu_builder menu_build;
++  text_menu_action menu_act;
+ };
+ 
+ static std::map<int, text_window *> s_text_windows;   // never freed
+@@ -1082,16 +1531,30 @@ text_window_event (int handle, int reason, int *block)
+       _swix (Wimp_CloseWindow, _IN (1), block);
+       return true;
+     case 6:                                    // x, y, buttons, window, icon
+-      if (tw.click)
+-        {
+-          int st[10];
+-          st[0] = handle;
+-          _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
+-          int oy = st[4] - st[6];
+-          int line = (oy - s_margin - block[1]) / s_lh;
+-          if (line >= 0 && line < static_cast<int> (tw.lines.size ()))
+-            tw.click (line, block[2]);
+-        }
++      {
++        int st[10];
++        st[0] = handle;
++        _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++        int oy = st[4] - st[6];
++        int line = (oy - s_margin - block[1]) / s_lh;
++        bool on_line = (block[1] <= oy - s_margin && line >= 0
++                        && line < static_cast<int> (tw.lines.size ()));
++        if (block[2] & 2)                      // Menu
++          {
++            if (tw.menu_build)
++              {
++                int l = on_line ? line : -1;
++                text_menu_action act = tw.menu_act;
++                open_menu (tw.menu_title, tw.menu_build (l),
++                           block[0] - 64, block[1],
++                           [act, l] (const std::vector<int>& path,
++                                     const std::string& written)
++                           { if (act) act (l, path, written); });
++              }
++          }
++        else if (tw.click && on_line)
++          tw.click (line, block[2]);
++      }
+       return true;
+     default:
+       return false;
+@@ -1187,6 +1650,128 @@ text_window_is_open (int handle)
+   return (st[8] & (1 << 16)) != 0;
+ }
+ 
++// Build a Wimp menu block (and its submenus) for ITEMS.
++static std::vector<int> *
++build_menu_block (const std::string& title,
++                  const std::vector<menu_item>& items,
++                  std::vector<int> path)
++{
++  int n = static_cast<int> (items.size ());
++  s_built.blocks.emplace_back (7 + 6 * std::max (n, 1), 0);
++  std::vector<int>& blk = s_built.blocks.back ();
++  char *b = reinterpret_cast<char *> (blk.data ());
++
++  // Title: 12 bytes, or indirected (flag in the first item) when longer.
++  bool long_title = title.size () >= 12;
++  if (long_title)
++    {
++      s_built.buffers.emplace_back (title.begin (), title.end ());
++      s_built.buffers.back ().push_back ('\0');
++      char *t = s_built.buffers.back ().data ();
++      blk[0] = reinterpret_cast<int> (t);
++      blk[1] = -1;
++      blk[2] = static_cast<int> (title.size () + 1);
++    }
++  else
++    std::strncpy (b, title.c_str (), 12);
++  b[12] = 7; b[13] = 2; b[14] = 7; b[15] = 0;
++
++  std::size_t widest = title.size ();
++  for (auto& it : items)
++    widest = std::max (widest, it.text.size ()
++                               + (it.writable ? 20 : 0));
++  blk[4] = static_cast<int> (widest) * 16 + 16;
++  blk[5] = 44;
++  blk[6] = 0;
++
++  for (int k = 0; k < n; k++)
++    {
++      const menu_item& it = items[k];
++      int *e = &blk[7 + 6 * k];
++      int f = 0;
++      if (it.ticked)
++        f |= 1;
++      if (it.separator_after)
++        f |= 2;
++      if (it.writable)
++        f |= 4;
++      if (k == n - 1)
++        f |= 0x80;
++      if (k == 0 && long_title)
++        f |= 0x100;
++      e[0] = f;
++
++      std::vector<int> sub_path = path;
++      sub_path.push_back (k);
++      if (! it.sub.empty ())
++        e[1] = reinterpret_cast<int> (build_menu_block (it.text, it.sub,
++                                                        sub_path)->data ());
++      else
++        e[1] = -1;
++
++      // Text always indirected (any length; writable needs a buffer).
++      std::string text = it.writable ? it.value : it.text;
++      std::size_t cap = it.writable ? 256 : text.size () + 1;
++      s_built.buffers.emplace_back (std::max (cap, text.size () + 1), '\0');
++      std::vector<char>& buf = s_built.buffers.back ();
++      std::memcpy (buf.data (), text.c_str (), text.size ());
++      int iflags = 0x07000121;                 // text, filled, indirected
++      if (it.shaded)
++        iflags |= (1 << 22);
++      if (it.writable)
++        iflags |= (15 << 12);                  // writable
++      e[2] = iflags;
++      e[3] = reinterpret_cast<int> (buf.data ());
++      e[4] = -1;
++      e[5] = static_cast<int> (buf.size ());
++      if (it.writable)
++        s_built.fields[sub_path] = &buf;
++    }
++  if (n == 0)
++    {
++      int *e = &blk[7];
++      e[0] = 0x80; e[1] = -1; e[2] = 0x07400021;   // one shaded blank
++      std::strncpy (reinterpret_cast<char *> (&e[3]), "", 12);
++    }
++  return &blk;
++}
++
++void
++open_menu (const std::string& title, const std::vector<menu_item>& items,
++           int x, int y, const menu_handler& h)
++{
++  if (! s_active)
++    return;
++  s_built = built_menu ();
++  s_built.root = build_menu_block (title, items, {});
++  s_built.handler = h;
++  s_built.x = x;
++  s_built.y = y;
++  s_menu_kind = 1;
++  _swix (Wimp_CreateMenu, _INR (1, 3), s_built.root->data (), x, y);
++}
++
++void
++set_console_menu (const text_menu_builder& build,
++                  const text_menu_action& act)
++{
++  s_console_menu_build = build;
++  s_console_menu_act = act;
++}
++
++void
++set_text_window_menu (int handle, const std::string& title,
++                      const text_menu_builder& build,
++                      const text_menu_action& act)
++{
++  auto it = s_text_windows.find (handle);
++  if (it == s_text_windows.end ())
++    return;
++  it->second->menu_title = title;
++  it->second->menu_build = build;
++  it->second->menu_act = act;
++}
++
+ void
+ add_menu_item (const std::string& name, const std::function<void ()>& f)
+ {
+@@ -1208,6 +1793,53 @@ queue_command (const std::string& cmd)
+   run_command (cmd);
+ }
+ 
++bool
++has_selection ()
++{
++  int a, b, c, d;
++  return selection (a, b, c, d);
++}
++
++void
++copy_selection ()
++{
++  std::string t = selected_text ();
++  if (! t.empty ())
++    {
++      s_clip = t;
++      claim_clipboard ();
++    }
++}
++
++void
++paste ()
++{
++  if (s_active)
++    request_paste ();
++}
++
++void
++select_all ()
++{
++  if (! s_active)
++    return;
++  s_sel = true;
++  s_sel_l0 = 0;
++  s_sel_c0 = 0;
++  s_sel_l1 = total_lines () - 1;
++  s_sel_c1 = static_cast<int> (line_text (s_sel_l1).size ());
++  redraw_console_all ();
++}
++
++void
++set_command_line (const std::string& text)
++{
++  if (! s_active)
++    return;
++  set_input (text);
++  open_console ();
++}
++
+ void
+ show_console ()
+ {
+@@ -1215,6 +1847,12 @@ show_console ()
+     open_console ();
+ }
+ 
++void
++on_drag_end (const std::function<void (int *)>& f)
++{
++  s_drag_end = f;
++}
++
+ void
+ add_window (int handle, const window_handler& h)
+ {
+@@ -1304,7 +1942,9 @@ start (const std::string& name)
+   int version = 0;
+   // With R0 >= 300 a null R3 means no messages but Quit (PRM
+   // Wimp_Initialise): list the ones we want, Quit is always delivered.
+-  static const int messages[] = { 3 /* DataLoad */, 0 };
++  static const int messages[] =
++    { 1 /* DataSave */, 2 /* DataSaveAck */, 3 /* DataLoad */,
++      15 /* ClaimEntity */, 16 /* DataRequest */, 0 };
+   if (_swix (Wimp_Initialise, _INR (0, 3) | _OUTR (0, 1), 380, 0x4B534154,
+              task_name.c_str (), messages, &version, &s_task))
+     return false;
+@@ -1381,6 +2021,7 @@ void clear () { }
+ int columns () { return 80; }
+ void poll_now () { }
+ void add_window (int, const window_handler&) { }
++void on_drag_end (const std::function<void (int *)>&) { }
+ void remove_window (int) { }
+ void add_idle (const std::function<void ()>&) { }
+ void add_close_hook (const std::function<void ()>&) { }
+@@ -1390,9 +2031,19 @@ void set_text_window_lines (int, const std::vector<std::string>&) { }
+ void open_text_window (int) { }
+ bool text_window_is_open (int) { return false; }
+ void add_menu_item (const std::string&, const std::function<void ()>&) { }
++void open_menu (const std::string&, const std::vector<menu_item>&, int, int,
++                const menu_handler&) { }
++void set_text_window_menu (int, const std::string&, const text_menu_builder&,
++                           const text_menu_action&) { }
++void set_console_menu (const text_menu_builder&, const text_menu_action&) { }
+ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+ void show_console () { }
++void set_command_line (const std::string&) { }
++bool has_selection () { return false; }
++void copy_selection () { }
++void paste () { }
++void select_all () { }
+ int x_os_per_pixel () { return 2; }
+ int y_os_per_pixel () { return 2; }
+ OCTAVE_END_NAMESPACE(riscos_wimp)
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index ff2067c..abf0de9 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -65,6 +65,9 @@ typedef std::function<bool (int reason, int *block)> window_handler;
+ extern OCTAVE_API void add_window (int handle, const window_handler& h);
+ extern OCTAVE_API void remove_window (int handle);
+ 
++// After Wimp_DragBox: called once with the User_Drag_Box block.
++extern OCTAVE_API void on_drag_end (const std::function<void (int *)>& f);
++
+ // Work to do between commands (in read_line, after each event), where the
+ // interpreter may be called: draw figures, close figures.
+ extern OCTAVE_API void add_idle (const std::function<void ()>& f);
+@@ -85,6 +88,39 @@ extern OCTAVE_API void set_text_window_lines (int handle,
+ extern OCTAVE_API void open_text_window (int handle);
+ extern OCTAVE_API bool text_window_is_open (int handle);
+ 
++// Menus.  An item has a submenu, or is a writable field (RISC OS's way to
++// ask for a name: the text typed is passed to the handler), or is a plain
++// choice.  The handler gets the path of item numbers chosen (from 0).
++struct menu_item
++{
++  std::string text;
++  std::vector<menu_item> sub;
++  bool writable = false;
++  std::string value;                 // initial text of a writable field
++  bool shaded = false;
++  bool ticked = false;
++  bool separator_after = false;
++};
++typedef std::function<void (const std::vector<int>& path,
++                            const std::string& written)> menu_handler;
++extern OCTAVE_API void open_menu (const std::string& title,
++                                  const std::vector<menu_item>& items,
++                                  int x, int y, const menu_handler& h);
++
++// A Menu-click menu for a text window, built for the line under the
++// pointer (-1 when not on a line).
++typedef std::function<std::vector<menu_item> (int line)> text_menu_builder;
++typedef std::function<void (int line, const std::vector<int>& path,
++                            const std::string& written)> text_menu_action;
++extern OCTAVE_API void set_text_window_menu (int handle,
++                                             const std::string& title,
++                                             const text_menu_builder& build,
++                                             const text_menu_action& act);
++
++// The console's Menu-click menu.
++extern OCTAVE_API void set_console_menu (const text_menu_builder& build,
++                                         const text_menu_action& act);
++
+ // An item on the icon bar menu, between Console and Clear.
+ extern OCTAVE_API void add_menu_item (const std::string& name,
+                                       const std::function<void ()>& f);
+@@ -93,6 +129,15 @@ extern OCTAVE_API void add_menu_item (const std::string& name,
+ extern OCTAVE_API int command_count ();
+ extern OCTAVE_API void queue_command (const std::string& cmd);
+ 
++// The console's selection and the clipboard.
++extern OCTAVE_API bool has_selection ();
++extern OCTAVE_API void copy_selection ();
++extern OCTAVE_API void paste ();
++extern OCTAVE_API void select_all ();
++
++// Put text on the command line (to edit before running it).
++extern OCTAVE_API void set_command_line (const std::string& text);
++
+ // Open the console window at the front.
+ extern OCTAVE_API void show_console ();
+ 
+-- 
+2.43.0
+

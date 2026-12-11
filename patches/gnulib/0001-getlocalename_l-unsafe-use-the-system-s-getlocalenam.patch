@@ -1,0 +1,44 @@
+From 0664a823cef17fa353cd315698b2a64dbb0bad84 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:42:20 +0200
+Subject: [PATCH] getlocalename_l-unsafe: use the system's getlocalename_l
+ where there is one; fseeko: RISC OS (UnixLib)
+---
+ lib/fseeko.c                 | 3 +++
+ lib/getlocalename_l-unsafe.c | 6 ++++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/lib/fseeko.c b/lib/fseeko.c
+index e48d42c..0b916f0 100644
+--- a/lib/fseeko.c
++++ b/lib/fseeko.c
+@@ -104,6 +104,9 @@ fseeko (FILE *fp, off_t offset, int whence)
+ #elif defined EPLAN9                /* Plan9 */
+   if (fp->rp == fp->buf
+       && fp->wp == fp->buf)
++#elif defined __riscos              /* RISC OS, UnixLib */
++  /* UnixLib's fseeko looks after its own buffers and pushed-back char.  */
++  if (0)
+ #elif defined __OpenBSD__ && !defined __sferror /* OpenBSD >= 7.8 */
+   /* fseeko and fflush work as advertised.  */
+   if (0)
+diff --git a/lib/getlocalename_l-unsafe.c b/lib/getlocalename_l-unsafe.c
+index 27cc5f3..79e24ae 100644
+--- a/lib/getlocalename_l-unsafe.c
++++ b/lib/getlocalename_l-unsafe.c
+@@ -648,6 +648,12 @@ getlocalename_l_unsafe (int category, locale_t locale)
+       else
+         /* It's the "C" or "POSIX" locale.  */
+         return (struct string_with_storage) { "C", STORAGE_INDEFINITE };
++#elif HAVE_GETLOCALENAME_L
++      /* Other systems with POSIX:2024 getlocalename_l, such as RISC OS
++         (UnixLib >= 5.0.3.13-rc44).  */
++# undef getlocalename_l
++      const char *name = getlocalename_l (category, locale);
++      return (struct string_with_storage) { name, STORAGE_OBJECT };
+ #elif defined __ANDROID__
+       /* Android API level >= 21 */
+       struct __locale_t {
+-- 
+2.43.0
+

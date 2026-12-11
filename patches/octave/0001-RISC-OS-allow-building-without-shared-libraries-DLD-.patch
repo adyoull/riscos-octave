@@ -1,0 +1,27 @@
+From 2299ed460fd39325c2f885ac46ffa220b3dc4a5e Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:06:22 +0200
+Subject: [PATCH 01/44] RISC OS: allow building without shared libraries (DLD
+ functions built in)
+---
+ configure.ac | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/configure.ac b/configure.ac
+index 0bdc03b..6f53790 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -638,7 +638,9 @@ else
+   #       All existing logic for this use-case is still in place in case
+   #       someone would like to base on that to build static versions of the
+   #       libraries.
+-  AC_MSG_ERROR([Building shared libraries is required!])
++  ## RISC OS port: static Octave libraries, linked into a mixed program
++  ## (the DLD functions are built in; dlopen isn't available there).
++  AC_MSG_WARN([Building without shared libraries (unsupported upstream)])
+ fi
+ AC_SUBST(SHARED_LIBS)
+ 
+-- 
+2.43.0
+

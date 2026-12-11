@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Octave for RISC OS User Guide</title>
+<style>
+body { margin:0; background:#fffdf7; color:#1d1d1f; font-family: "Homerton", "Helvetica Neue", Arial, sans-serif; line-height:1.55; font-size:17px; }
+main { max-width:860px; margin:0 auto; padding:16px 16px 80px; }
+header.cover { background:#0d3b44; color:#fff; padding:40px 16px 34px; }
+header.cover div { max-width:860px; margin:0 auto; }
+header.cover h1 { font-size:2.4em; margin:0 0 6px; letter-spacing:-0.5px; }
+header.cover p { margin:4px 0; font-size:1.1em; color:#d6ecef; }
+header.cover .badge { display:inline-block; background:#ff9e3d; color:#0d3b44; font-weight:bold; padding:3px 10px; border-radius:3px; margin-top:12px; }
+h2.part { margin-top:56px; padding:12px 14px; background:#0d3b44; color:#fff; font-size:1.5em; border-radius:4px; }
+h2.part small { display:block; font-size:0.6em; font-weight:normal; color:#d6ecef; }
+h3.chapter { margin-top:40px; font-size:1.35em; border-bottom:3px solid #c8641a; padding-bottom:4px; }
+h3.chapter span { color:#c8641a; }
+h4 { margin:26px 0 6px; font-size:1.08em; }
+figure { margin:18px 0; text-align:center; }
+figure img { max-width:100%; height:auto; border:1px solid #d6d3c7; box-shadow:0 2px 6px rgba(0,0,0,0.12); }
+figcaption { font-size:0.88em; color:#555; margin-top:6px; }
+.box { border-left:6px solid; background:#f1f0ea; padding:10px 14px; margin:18px 0; border-radius:0 4px 4px 0; }
+.box b.label { display:block; font-size:0.85em; letter-spacing:1px; margin-bottom:2px; }
+.tip { border-color:#2f7d4f; } .tip b.label { color:#2f7d4f; }
+.rem { border-color:#2a5d9f; } .rem b.label { color:#2a5d9f; }
+.warn { border-color:#b3261e; } .warn b.label { color:#b3261e; }
+.tech { border-color:#6b4fa0; } .tech b.label { color:#6b4fa0; }
+.try { border-color:#9a6a00; background:#fbf4e2; } .try b.label { color:#9a6a00; }
+kbd { font-family:inherit; font-size:0.9em; background:#fff; border:1px solid #d6d3c7; border-bottom-width:2px; border-radius:3px; padding:0 5px; white-space:nowrap; }
+code { font-family: "Corpus", "Courier New", monospace; font-size:0.92em; background:#eceae2; padding:0 3px; }
+pre { font-family: "Corpus", "Courier New", monospace; font-size:0.88em; background:#eceae2; padding:10px 12px; overflow-x:auto; border-radius:3px; }
+table { border-collapse:collapse; width:100%; margin:14px 0; font-size:0.95em; display:block; overflow-x:auto; }
+th, td { border:1px solid #d6d3c7; padding:6px 8px; text-align:left; vertical-align:top; }
+th { background:#f1f0ea; }
+ol.steps li { margin-bottom:6px; }
+nav.toc { background:#f1f0ea; border:1px solid #d6d3c7; padding:6px 18px 12px; border-radius:4px; }
+nav.toc ul { padding-left:20px; margin:4px 0; }
+nav.toc li { margin:2px 0; }
+.pair { display:flex; gap:14px; flex-wrap:wrap; justify-content:center; align-items:flex-start; }
+.pair figure { margin:8px 0; flex:1 1 380px; }
+a { color:#1a6a7a; }
+@media (prefers-color-scheme: dark) {
+  body { background:#14191f; color:#e6e8ec; }
+  header.cover, h2.part { background:#0a2a31; }
+  nav.toc, .box, th { background:#1e252d; border-color:#38424d; }
+  .try { background:#2a2416; }
+  code, pre, kbd { background:#252c34; color:#e6e8ec; }
+  th, td, figure img, kbd { border-color:#38424d; }
+  figcaption { color:#a6adb6; }
+  a { color:#8fd0dc; }
+}
+</style>
+</head>
+<body>
+<header class="cover">
+<div>
+<h1>Octave for RISC OS User Guide</h1>
+<p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
+<p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 22 are for you.</p>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS test build 100</span>
+</div>
+</header>
+<main>
+
+<nav class="toc">
+<h3>Contents</h3>
+<ul>
+<li><a href="#intro">Introduction</a></li>
+<li><a href="#part1">Part I: Getting Started</a>
+<ul><li><a href="#ch1">1. What Octave does</a></li><li><a href="#ch2">2. Installing and starting</a></li><li><a href="#ch3">3. Finding your way round</a></li></ul></li>
+<li><a href="#part2">Part II: The Console and Your Files</a>
+<ul><li><a href="#ch4">4. Typing commands</a></li><li><a href="#ch5">5. The Files, Workspace and History windows</a></li><li><a href="#ch6">6. Scripts</a></li></ul></li>
+<li><a href="#part3">Part III: A Study from Start to Finish</a>
+<ul><li><a href="#ch7">7. What a study is</a></li><li><a href="#ch8">8. Starting a study and bringing in data</a></li><li><a href="#ch9">9. Looking at and tidying your data</a></li><li><a href="#ch10">10. Plots</a></li><li><a href="#ch11">11. Finding things out: fits, averages, cycles and correlation</a></li><li><a href="#ch12">12. The study's steps and its script</a></li><li><a href="#ch13">13. Running it again, and making a report</a></li></ul></li>
+<li><a href="#part4">Part IV: More Worked Examples</a>
+<ul><li><a href="#ch14">14. Two datasets: temperature and carbon dioxide</a></li><li><a href="#ch15">15. Complex numbers</a></li><li><a href="#ch16">16. Signals and systems</a></li></ul></li>
+<li><a href="#part5">Part V: Going Further</a>
+<ul><li><a href="#ch17">17. Figures in depth</a></li><li><a href="#ch18">18. Getting help</a></li><li><a href="#ch19">19. Speed, and what isn't there yet</a></li></ul></li>
+<li><a href="#part6">Part VI: The Part of Tens</a>
+<ul><li><a href="#ch20">20. Ten keys and clicks to learn first</a></li><li><a href="#ch21">21. Ten problems and what to do about them</a></li><li><a href="#ch22">22. Ten things for experienced users</a></li></ul></li>
+<li><a href="#appA">Appendix: menus, buttons and keys</a></li>
+<li><a href="#credits">Data credits and licences</a></li>
+</ul>
+</nav>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="intro">Introduction</h2>
+
+<p>GNU Octave is a program for working with numbers: tables of measurements, matrices, signals, equations. You give it data, it works things out and draws graphs of the answers. It understands the same language as MATLAB, so most MATLAB scripts and examples run in it unchanged.</p>
+<p>This is Octave on the RISC OS desktop. You can type commands, as Octave users everywhere do; or you can do a whole piece of work, which this guide calls a <b>study</b>, from menus: bring in a file of data, tidy it, plot it, fit a trend line, look for cycles, and make a report with every graph in it. Octave writes down each thing you do as a step in a script, so the whole study can be run again with one click.</p>
+
+<h4>About this guide</h4>
+<p>The guide comes with Octave: choose <b>User guide</b> from the menu on Octave's icon bar icon, and it opens in your web browser (NetSurf, for example). The file itself is <code>!Octave.Guide.index/html</code>.</p>
+<p>You don't need to read it in order. If you're new to Octave, read <a href="#part1">Part I</a>, then follow the study in <a href="#part3">Part III</a> with the <b>Try it</b> boxes: by the end of <a href="#ch13">Chapter 13</a> you'll have analysed sixty-eight years of carbon dioxide measurements and made a report of it. <a href="#part4">Part IV</a> then brings in a second dataset, global temperatures, and has two scripts for the mathematically minded: complex numbers, and signals and filters. If you already know Octave, <a href="#ch3">Chapter 3</a> and <a href="#ch22">Chapter 22</a> show what's different on RISC OS.</p>
+<p>The pictures are screenshots of Octave running on RISC OS 5, with real data: the monthly carbon dioxide record from the Mauna Loa Observatory in Hawaii and NASA's global temperature record (see <a href="#credits">Data credits</a>).</p>
+
+<h4>This is a test version</h4>
+<p>Octave for RISC OS is still being tested, so you may come across bugs. Octave never changes your data files: a study works on its own copy (<a href="#ch8">Chapter 8</a>).</p>
+
+<h4>What we assume you know</h4>
+<p>You should know the three mouse buttons (<b>Select</b> on the left, <b>Menu</b> in the middle, <b>Adjust</b> on the right) and how to drag a file from a Filer window into a program. You don't need to know any mathematics beyond an average, or anything about Octave.</p>
+
+<h4>The boxes in this guide</h4>
+<div class="box tip"><b class="label">TIP</b>A quicker or easier way to do something.</div>
+<div class="box rem"><b class="label">REMEMBER</b>Worth keeping in mind as you work.</div>
+<div class="box warn"><b class="label">WARNING</b>Get this wrong and you could lose work, or time.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>How it works underneath. You can skip these.</div>
+<div class="box try"><b class="label">TRY IT</b>A short exercise to do as you read.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part1">Part I: Getting Started<small>Installing Octave and finding your way round</small></h2>
+
+<h3 class="chapter" id="ch1"><span>1</span> What Octave does</h3>
+<p>Octave is a calculator that works on whole tables of numbers at once, a programming language for scientists and engineers, and a graph plotter. People use it to:</p>
+<ul>
+<li><b>Analyse data:</b> averages, spread, trends, how one thing goes with another.</li>
+<li><b>Draw graphs:</b> lines, bars, histograms, surfaces you can turn round in 3D.</li>
+<li><b>Do mathematics:</b> matrices, equations, integrals, differential equations, Fourier transforms, optimisation.</li>
+<li><b>Process signals:</b> filtering, finding the frequencies in a recording or a series of readings.</li>
+<li><b>Learn and teach:</b> the language is the one most university courses in science and engineering use.</li>
+</ul>
+
+<h4>What the RISC OS version adds</h4>
+<ul>
+<li>A desktop front end: a console window to type in, a <b>Files</b> window that works like the Filer, <b>Workspace</b> and <b>History</b> windows, a <b>Help</b> window, and toolbars for the things you use most.</li>
+<li>The <b>Study</b> window: a data-analysis study built from menus, recorded as a script, run again with <b>Run all</b>, and published as a web page with <b>Report</b>.</li>
+<li>Figures in their own windows, drawn with RISC3D, that you can rotate, zoom and pan with the mouse.</li>
+<li>Your usual RISC OS tools: scripts open in StrongED or Edit, copy and paste go through the RISC OS clipboard, and files drag in and out of Filer windows.</li>
+</ul>
+
+<h4>What you need</h4>
+<table>
+<tr><th>You need</th><th>Because</th></tr>
+<tr><td>RISC OS 5.30 or later on a Raspberry Pi 4, 400 or CM4 (or RISC OS on Linux)</td><td>Octave is built for these.</td></tr>
+<tr><td>!SharedLibs (the shared C libraries)</td><td>Octave is an ELF program that uses them. It's in PackMan.</td></tr>
+<tr><td>!MesaLibs (RISC3D), in <code>!Boot.Resources</code></td><td>Figures are drawn with it. Octave says so if it's missing.</td></tr>
+<tr><td>About 160 MB of free memory</td><td>Octave takes 128 MB when it starts, and more for big data.</td></tr>
+<tr><td>A web browser such as NetSurf (optional)</td><td>For reading this guide and the reports your studies make.</td></tr>
+<tr><td>!SparkFS (optional)</td><td>Only for zip and tar archives, and for installing Octave packages.</td></tr>
+</table>
+
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>This is GNU Octave 11.3.0, built for RISC OS with GCC. Matrix work goes through OpenBLAS (in <code>!Octave.lib</code>), and on a multi-core machine with MWC it uses the other cores too. Octave is free software under the GNU General Public Licence, version 3 or later.</div>
+
+<h3 class="chapter" id="ch2"><span>2</span> Installing and starting</h3>
+<h4>Installing</h4>
+<ol class="steps">
+<li>Install !SharedLibs and !MesaLibs with PackMan, if you haven't already.</li>
+<li>Unzip <code>Octave.zip</code> and copy <b>!Octave</b> to where you keep your applications, for example <code>$.Apps.Maths</code>.</li>
+</ol>
+<h4>Starting</h4>
+<p>Double-click <b>!Octave</b>. It takes a little while to load (it's a big program: about two minutes the first time on a slow machine). Its icon appears on the icon bar, and three windows open: <b>Files</b> at the top left, the <b>console</b> under it, and the <b>Study</b> window on the right.</p>
+<figure><img src="images/start-screen.png" alt="Octave's windows when it starts"><figcaption>Octave when it starts: the Files window, the console with its toolbar, and the Study window.</figcaption></figure>
+<p>Click Menu on Octave's icon bar icon for its menu:</p>
+<figure><img src="images/iconbar-menu.png" alt="The icon bar menu"><figcaption>The icon bar menu.</figcaption></figure>
+<table>
+<tr><th>Item</th><th>Does</th></tr>
+<tr><td>Console</td><td>Brings the console to the front.</td></tr>
+<tr><td>Workspace</td><td>Opens the Workspace window: your variables (<a href="#ch5">Chapter 5</a>).</td></tr>
+<tr><td>History</td><td>Opens the Command History window (<a href="#ch5">Chapter 5</a>).</td></tr>
+<tr><td>Files</td><td>Opens the Files window (<a href="#ch5">Chapter 5</a>).</td></tr>
+<tr><td>Study</td><td>Opens the Study window (<a href="#part3">Part III</a>).</td></tr>
+<tr><td>User guide</td><td>This guide, in your web browser.</td></tr>
+<tr><td>Clear</td><td>Clears the console.</td></tr>
+<tr><td>Quit</td><td>Leaves Octave, closing its figures.</td></tr>
+</table>
+<div class="box warn"><b class="label">WARNING</b>Your variables live only while Octave is running. When you <b>Quit</b>, anything you haven't saved (in a study, a script or a <code>.mat</code> file) is gone. A study keeps its steps, so <b>Run all</b> brings everything back (<a href="#ch13">Chapter 13</a>).</div>
+
+<h3 class="chapter" id="ch3"><span>3</span> Finding your way round</h3>
+<h4>The console and its toolbar</h4>
+<p>The console is where you type commands and see the answers. Along its top is a toolbar:</p>
+<figure><img src="images/console-toolbar.png" alt="The console toolbar"><figcaption>The console toolbar.</figcaption></figure>
+<table>
+<tr><th>Button</th><th>Does</th></tr>
+<tr><td>New</td><td>Makes an empty script, <code>untitled.m</code>, in the current folder and opens it in your text editor (<a href="#ch6">Chapter 6</a>).</td></tr>
+<tr><td>Files</td><td>Opens the Files window.</td></tr>
+<tr><td>Workspace</td><td>Opens the Workspace window.</td></tr>
+<tr><td>History</td><td>Opens the Command History window.</td></tr>
+<tr><td>Study</td><td>Opens the Study window.</td></tr>
+<tr><td>Help</td><td>Opens the Help window (<a href="#ch18">Chapter 18</a>).</td></tr>
+<tr><td>Clear</td><td>Clears the console.</td></tr>
+<tr><td>Stop</td><td>Stops a command that's taking too long, like <kbd>Escape</kbd>.</td></tr>
+<tr><td>Parent</td><td>Moves the current folder up one level.</td></tr>
+<tr><td>The folder box</td><td>Shows the <b>current folder</b>, where Octave reads and writes files unless told otherwise. Click in it, press <kbd>Ctrl</kbd>+<kbd>U</kbd> to clear it, type another folder and press <kbd>Return</kbd> to go there.</td></tr>
+</table>
+<h4>Figures</h4>
+<p>Each graph opens in its own window, a <b>figure</b>, with a toolbar of its own (<a href="#ch17">Chapter 17</a>):</p>
+<figure><img src="images/figure-toolbar.png" alt="The figure toolbar"><figcaption>The figure toolbar: Rotate, Zoom and Pan, Reset view, Grid and Save PNG.</figcaption></figure>
+<div class="box tip"><b class="label">TIP</b>Every window has a menu: click Menu over it. In the Study window the menu depends on the line under the pointer, so it always offers what you can do with that dataset, column or step.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part2">Part II: The Console and Your Files<small>Typing commands, finding files, writing scripts</small></h2>
+
+<h3 class="chapter" id="ch4"><span>4</span> Typing commands</h3>
+<p>Click in the console, type a command after the <code>octave:1&gt;</code> prompt and press <kbd>Return</kbd>. Octave works it out and shows the answer:</p>
+<pre>octave:1&gt; 2 + 2
+ans = 4
+octave:2&gt; x = linspace (0, 2*pi, 100);
+octave:3&gt; plot (x, sin (x))</pre>
+<p>A semicolon at the end of a command stops Octave showing the answer, which you'll want for long lists of numbers. The third command opens a figure with a sine wave.</p>
+<h4>Keys in the console</h4>
+<table>
+<tr><th>Key</th><th>Does</th></tr>
+<tr><td><kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Go back through the commands you've typed, to use one again.</td></tr>
+<tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Move along the line.</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>U</kbd></td><td>Clears the line.</td></tr>
+<tr><td><kbd>Escape</kbd></td><td>Clears the line; while a command runs, stops it.</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>Copy what you've selected, and paste, through the RISC OS clipboard.</td></tr>
+</table>
+<p>Drag across text to select it, double-click to select a word, click with Adjust to extend the selection. Pasting several lines runs them one after another, as if you'd typed them. You can type the next command while Octave is still busy: it runs when Octave is ready.</p>
+<h4>The console's menu</h4>
+<figure><img src="images/console-menu.png" alt="The console menu"><figcaption>Menu over the console.</figcaption></figure>
+<p><b>Change folder</b>, <b>Run script</b>, <b>Help on</b> and <b>Documentation</b> each lead to a box: type a folder, a script's name, or the name of a function, and press <kbd>Return</kbd>.</p>
+
+<h3 class="chapter" id="ch5"><span>5</span> The Files, Workspace and History windows</h3>
+<h4>The Files window</h4>
+<p>The Files window shows the current folder, and works like a Filer window: double-click a folder to go into it (Octave's current folder follows), double-click a script to edit it, double-click a <code>.mat</code> file to load its variables. Anything else opens as it would from the Filer. You can drag files out of it to the Filer, and into it from the Filer to copy them there.</p>
+<figure><img src="images/files-menu.png" alt="The Files window and its menu"><figcaption>The Files window with its menu: Display (large icons, small icons, full info, and four ways to sort), the File submenu for the selected file, New script, New directory, Open parent, Open in Filer and Refresh.</figcaption></figure>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>RISC OS writes <code>study/m</code> where Unix writes <code>study.m</code>. Octave uses the Unix spelling inside (paths such as <code>/IXFS::ROL.$/riscos/HardDisc4</code>), and the Files window shows the RISC OS one. Type either in the folder box.</div>
+<h4>The Workspace window</h4>
+<p>The Workspace window lists your <b>variables</b>: the named values Octave is keeping, with their class, size and a peek at their value. Double-click one to show it in the console. Its menu renames, copies, deletes, plots and saves them.</p>
+<figure><img src="images/workspace.png" alt="The Workspace window"><figcaption>The Workspace window during the study in Part III.</figcaption></figure>
+<h4>The Command History window</h4>
+<p>Every command you've run, newest at the bottom (scroll down to see the latest). Double-click one to run it again. Its menu can put a command back on the console line to change it, make a script of the whole history, or, when a study is open, <b>Add to study</b>.</p>
+<figure><img src="images/history.png" alt="The Command History window"><figcaption>The Command History window. The study's steps are here too: they are ordinary commands.</figcaption></figure>
+
+<h3 class="chapter" id="ch6"><span>6</span> Scripts</h3>
+<p>A <b>script</b> is a text file of commands, with a name ending in <code>.m</code> (<code>/m</code> on RISC OS). Running it runs the commands in order.</p>
+<ul>
+<li><b>New</b> on the console toolbar makes an empty script and opens it in StrongED or Edit. Type commands, save.</li>
+<li>Run it by typing its name (without <code>.m</code>) in the console, choosing <b>Run script</b> from the console's menu, or dragging it from the Filer onto the console.</li>
+<li>Double-click a script in the Files window to edit it again.</li>
+</ul>
+<div class="box tip"><b class="label">TIP</b>Lines starting with <code>%%</code> divide a script into <b>sections</b> with headings. A study's script is made of them (<a href="#ch12">Chapter 12</a>), and a report shows each section under its heading.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part3">Part III: A Study from Start to Finish<small>Sixty-eight years of carbon dioxide, without typing a command</small></h2>
+
+<h3 class="chapter" id="ch7"><span>7</span> What a study is</h3>
+<p>A <b>study</b> is one piece of data analysis, kept in its own folder: the data files you bring in, and a script that records every step you take. You do the steps from the Study window's menus. Each step:</p>
+<ol class="steps">
+<li>runs in the console, so you see the Octave commands it uses and their answers;</li>
+<li>is added to the study's script, if it worked, under a heading that says what it did;</li>
+<li>appears in the Study window's list of <b>Steps</b>.</li>
+</ol>
+<p>So when you've finished, the study can be run again from the start (<b>Run all</b>), checked or changed in a text editor (<b>Script</b>), and published as a web page with every table and graph (<b>Report</b>).</p>
+<p>The Study window has two parts. <b>Data</b> lists your <b>datasets</b>: tables of data, each with its <b>columns</b>, how many rows it has, and each column's range. <b>Steps</b> lists the study's steps, in order.</p>
+<div class="box rem"><b class="label">REMEMBER</b>Menu over a dataset, a column or a step gives what you can do with that one thing. That's almost everything in a study.</div>
+
+<h4>The example in this part</h4>
+<p>Since 1958, the air at the Mauna Loa Observatory in Hawaii has been measured for carbon dioxide. NOAA publishes the monthly averages as a CSV file (<a href="#credits">credits</a>). In this part we bring it in, tidy it, plot it, fit a curve to the rise, find the yearly cycle, and make a report.</p>
+
+<h3 class="chapter" id="ch8"><span>8</span> Starting a study and bringing in data</h3>
+<h4>A new study</h4>
+<ol class="steps">
+<li>Go to the folder where the study should be made: double-click your way to it in the Files window, or click in the folder box at the top right of the console, type the folder (<code>IXFS:$.riscos.HardDisc4</code>, say) and press <kbd>Return</kbd>.</li>
+<li>Click <b>New study</b> on the Study window's toolbar.</li>
+<li>Type a name for it and press <kbd>Return</kbd>.</li>
+</ol>
+<div class="box rem"><b class="label">REMEMBER</b>Every box in the Study window's menus starts with a suggestion in it (here <code>MyStudy</code>), and what you type is added to the end of it. Press <kbd>Ctrl</kbd>+<kbd>U</kbd> to clear the box first, then type. That goes for every box in this part.</div>
+<figure><img src="images/new-study.png" alt="Naming a new study"><figcaption>New study: type its name.</figcaption></figure>
+<p>Octave makes a folder of that name, with a script called after the study in it (<code>CO2/m</code>), and makes it the current folder. The Study window's title shows the study.</p>
+<h4>Importing data</h4>
+<p>Drag a data file from a Filer window into the Study window:</p>
+<figure><img src="images/drag-import.png" alt="Dragging a CSV file into the Study window"><figcaption>Dragging the CSV file from a Filer window to the Study window.</figcaption></figure>
+<p>Octave copies the file into the study's folder, reads it, and lists it under <b>Data</b>. The dataset is named after the file.</p>
+<figure><img src="images/imported.png" alt="The imported data"><figcaption>The data imported: 824 months, in 7 columns. Step 1 is the import.</figcaption></figure>
+<p>Octave reads:</p>
+<ul>
+<li><b>CSV files</b> and other text tables, with commas, semicolons, tabs or spaces between the values. A first line of names becomes the column names (spaces become <code>_</code>).</li>
+<li><b>Dates</b> written <code>1958-03</code> or <code>1958-03-15</code>, which become dates Octave can plot.</li>
+<li><b>Empty cells</b>, <code>NA</code> and <code>NaN</code>, which become <b>missing values</b>.</li>
+<li><b><code>.mat</code> files</b> saved by Octave or MATLAB.</li>
+</ul>
+<p>You can also choose <b>Import</b> on the toolbar and type the file's name, which is handy for a file you can't drag.</p>
+<p>Next to each column the window says what it holds: <b>numbers</b>, <b>dates</b> or <b>text</b>, and its smallest and largest value. One column is marked <b>X axis</b>: the one Octave plots everything else against. It chooses the first column whose values only go up (here <b>Decimal_Date</b>, the date as a year with a fraction); to choose another, use <b>Use as X axis</b> on a column's menu.</p>
+<div class="box try"><b class="label">TRY IT</b>Make a study called CO2 and drag <code>co2-mlo-monthly</code> into it. Then click Menu over the dataset's line, follow <b>Rename</b>, press <kbd>Ctrl</kbd>+<kbd>U</kbd> and type <code>co2</code>: shorter names make the commands easier to read.</div>
+<figure><img src="images/dataset-menu.png" alt="The dataset menu"><figcaption>The dataset's menu, renaming it to co2.</figcaption></figure>
+
+<h3 class="chapter" id="ch9"><span>9</span> Looking at and tidying your data</h3>
+<h4>Missing values</h4>
+<p>Real data has gaps. In this file the early months have no standard deviation, and NOAA marks that with <code>-9.99</code>; the window shows Standard_Deviation going from -9.99, which can't be right for a spread. Choose <b>Missing values</b> on the column's menu and type the value below which numbers aren't real (0 here):</p>
+<figure><img src="images/missing-values.png" alt="Marking missing values"><figcaption>Standard_Deviation &rarr; Missing values: values below 0 are missing.</figcaption></figure>
+<p>Octave turns them into missing values (<code>NaN</code>), which every later step leaves out. The column now says <b>196 missing</b>. Do the same for Uncertainty.</p>
+<figure><img src="images/cleaned.png" alt="The data after cleaning"><figcaption>Both columns tidied: steps 3 and 4 (step 2 is the rename).</figcaption></figure>
+<h4>A summary</h4>
+<p>Choose <b>Summary</b> on the dataset's menu (or double-click the dataset). The console shows, for every column of numbers, how many rows there are, how many of them are missing, the smallest and largest, the mean, the median and the standard deviation:</p>
+<figure><img src="images/summary.png" alt="The summary in the console"><figcaption>Summary of co2. Dates show their first and last date.</figcaption></figure>
+<h4>Choosing rows, and new columns</h4>
+<div class="box warn"><b class="label">WARNING</b>Read about these two now, but don't do them yet if you're following the study: the pictures in Chapters 10 and 11 use all the years. The study does them at the end of Chapter 11.</div>
+<p><b>Keep rows where</b>, on the dataset's menu, keeps only the rows you want. Type a condition using the column names: <code>Decimal_Date &gt;= 1980</code> keeps 1980 onwards, <code>Average &gt; 400</code> the months over 400 ppm.</p>
+<p><b>New column</b> makes a column from the others. Type <code>name = expression</code>: <code>Season = Average - Trend</code> makes a column of how far each month is from NOAA's trend, which is the seasonal swing.</p>
+<div class="pair">
+<figure><img src="images/new-column.png" alt="New column"><figcaption>New column: Season = Average - Trend.</figcaption></figure>
+<figure><img src="images/keep-rows.png" alt="Keep rows where"><figcaption>Keep rows where Decimal_Date &gt;= 1980.</figcaption></figure>
+</div>
+<p>Other things on a column's menu: <b>Rename</b>, <b>Delete column</b>, and <b>Use as X axis</b>.</p>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>A dataset is an Octave <b>structure</b> with one field per column, each a column vector of the same length (or a cell array, for text). Anything of that shape in your workspace shows in the Study window, however it was made: <code>s.t = (1:10)'; s.y = rand (10, 1);</code> typed in the console appears at once.</div>
+
+<h3 class="chapter" id="ch10"><span>10</span> Plots</h3>
+<h4>Plotting a column</h4>
+<p>Double-click a column, or choose <b>Plot against</b> on its menu. A figure opens with that column against the X axis, labelled with the column names:</p>
+<figure><img src="images/plot-average.png" alt="Average against Decimal_Date"><figcaption>Average against Decimal_Date: the rise and the yearly wiggle.</figcaption></figure>
+<h4>More lines on the same plot</h4>
+<p><b>Add to last plot</b> on another column's menu draws it on the figure you made last, and shows a legend:</p>
+<div class="pair">
+<figure><img src="images/add-to-plot-menu.png" alt="Add to last plot"><figcaption>Trend &rarr; Add to last plot.</figcaption></figure>
+<figure><img src="images/plot-with-trend.png" alt="Average and Trend"><figcaption>Average and NOAA's Trend on one plot.</figcaption></figure>
+</div>
+<h4>Titles and labels</h4>
+<p>Click Menu over the figure. <b>Title</b>, <b>X label</b> and <b>Y label</b> each lead to a box; type and press <kbd>Return</kbd>. In the study, the title is <code>Carbon dioxide at Mauna Loa</code> and the Y label <code>CO2 (parts per million)</code>. <b>Legend</b> shows or hides the legend, and <b>Grid</b> the grid lines.</p>
+<figure><img src="images/figure-title.png" alt="Giving the figure a title"><figcaption>The figure's menu, giving it a title.</figcaption></figure>
+<div class="box rem"><b class="label">REMEMBER</b>A change to a figure (another line, a title, a label) becomes part of the step that made the figure, so when the study runs again the figure comes out whole. That's why the list of steps doesn't grow when you add a title.</div>
+<h4>Histograms</h4>
+<p><b>Histogram</b> on a column's menu shows how its values are spread: how many fall in each of 30 bands.</p>
+<figure><img src="images/histogram.png" alt="A histogram"><figcaption>Histogram of Average_left, the months' distance from the trend curve. That column comes from a trend line, so try this after Chapter 11.</figcaption></figure>
+
+<h3 class="chapter" id="ch11"><span>11</span> Finding things out: fits, averages, cycles and correlation</h3>
+<h4>Trend lines</h4>
+<p><b>Trend line</b> on a column's menu fits a smooth curve through it, against the X axis. Type its <b>degree</b>: 1 for a straight line, 2 for a curve that bends one way (a rise that's speeding up), 3 for an S-bend.</p>
+<figure><img src="images/trend-line.png" alt="Trend line, degree 2"><figcaption>Average &rarr; Trend line, degree 2.</figcaption></figure>
+<p>The console shows the curve's <b>coefficients</b>, and two new columns appear: <b>Average_fit</b>, the curve's value each month, and <b>Average_left</b>, what's left when the curve is taken away. For CO2 what's left goes up and down by about 5 ppm each side: the seasons.</p>
+<figure><img src="images/trend-done.png" alt="The fit in the console"><figcaption>The fit, in the console: p holds the curve's three coefficients.</figcaption></figure>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>Trend line uses <code>polyfit</code>, a least-squares polynomial fit, leaving out missing values, and <code>polyval</code> for the fitted values. The commands are in the console and in the script, so you can see exactly what was done.</div>
+<h4>Moving averages</h4>
+<p><b>Moving average</b> smooths a column: each value becomes the average of that many rows around it. Over 12 rows, monthly data loses its seasons. The result is a new column (<code>Average_left_mean12</code>, say).</p>
+<figure><img src="images/moving-average.png" alt="Moving average"><figcaption>Moving average over 12 rows.</figcaption></figure>
+<h4>Cycles</h4>
+<p><b>Cycles (spectrum)</b> finds the regular ups and downs in a column. It takes the trend out, then shows how strong each frequency is, as cycles per unit of the X axis, and marks the strongest with its <b>period</b>, the time one cycle takes.</p>
+<figure><img src="images/cycles.png" alt="The spectrum"><figcaption>Cycles in Average_left: a tall peak at 1 cycle a year (period 0.9948 years), and a smaller one at 2 a year.</figcaption></figure>
+<p>For CO2 the peak is at one cycle a year: plants in the northern hemisphere take carbon dioxide in each summer and give it back each winter.</p>
+<h4>Correlation</h4>
+<p><b>Correlation with</b> lists the other columns: choose one, and the console shows the correlation coefficient <code>r</code>, from -1 (one goes up as the other goes down) through 0 (no connection) to 1 (they go up together).</p>
+<div class="pair">
+<figure><img src="images/correlation-menu.png" alt="Correlation with"><figcaption>Average &rarr; Correlation with &rarr; Trend.</figcaption></figure>
+<figure><img src="images/correlation.png" alt="r in the console"><figcaption>r = 0.998: the monthly averages follow NOAA's trend very closely.</figcaption></figure>
+</div>
+<div class="box try"><b class="label">TRY IT</b>Now do the two steps from Chapter 9: on the dataset's menu, <b>New column</b> <code>Season = Average - Trend</code>, then <b>Keep rows where</b> <code>Decimal_Date &gt;= 1980</code>. The dataset drops to 562 rows, and the study has 13 steps.</div>
+
+<h3 class="chapter" id="ch12"><span>12</span> The study's steps and its script</h3>
+<p>Here's the study after all that. Each line under <b>Steps</b> is one step, as it's headed in the script:</p>
+<figure><img src="images/filtered.png" alt="The finished study"><figcaption>The CO2 study, thirteen steps on.</figcaption></figure>
+<h4>The step menu</h4>
+<table>
+<tr><th>Item</th><th>Does</th></tr>
+<tr><td>Run this step</td><td>Runs that step's commands again.</td></tr>
+<tr><td>Run from here to the end</td><td>Runs that step and every one after it.</td></tr>
+<tr><td>Edit script</td><td>Opens the study's script in your text editor.</td></tr>
+<tr><td>Add a note after it</td><td>Type a note; it goes into the script as a new step, and the steps after it move down one. It also goes into the report, after that step.</td></tr>
+<tr><td>Delete step</td><td>Takes the step out of the script. What it did stays in the workspace until you <b>Run all</b>.</td></tr>
+</table>
+<div class="pair">
+<figure><img src="images/add-note.png" alt="Adding a note"><figcaption>Adding a note after step 6, the plot: <code>CO2 rises faster each decade, with a yearly cycle of about 6 ppm.</code></figcaption></figure>
+<figure><img src="images/note-added.png" alt="The note in the steps"><figcaption>The note is step 7; the trend line moves down to step 8.</figcaption></figure>
+</div>
+<h4>The script</h4>
+<p>Click <b>Script</b> on the toolbar to see the script in StrongED or Edit:</p>
+<figure><img src="images/script-edit.png" alt="The study's script in Edit"><figcaption>The study's script: a <code>%%</code> heading for each step, then its commands.</figcaption></figure>
+<p>It's an ordinary Octave script. You can change it, add your own sections (start them with <code>%% heading</code>), and save: the Study window lists the new sections next time it looks.</p>
+<div class="box tip"><b class="label">TIP</b>Commands you type in the console aren't added to the study by themselves. To add one, find it in the Command History window and choose <b>Add to study</b> on its menu.</div>
+<div class="box warn"><b class="label">WARNING</b>A step that stops with an error isn't added: the console says so, with the error. Change what you asked for and try again.</div>
+
+<h3 class="chapter" id="ch13"><span>13</span> Running it again, and making a report</h3>
+<h4>Run all</h4>
+<p><b>Run all</b> closes the figures, empties the workspace, and runs the study's script from the start. Use it after you've opened a study again, deleted a step, or changed the script, to be sure the results come from the steps as they are now.</p>
+<figure><img src="images/run-all.png" alt="Run all"><figcaption>Run all: the whole study again, with the same results.</figcaption></figure>
+<h4>Report</h4>
+<p><b>Report</b> runs the study once more and writes a web page of it: each step's heading, its commands, what they printed, its figures and your notes. The page is <code>html.CO2/html</code> in the study's folder, and opens in your web browser when it's ready. Run all and Report run every step again, so they can take a minute or two.</p>
+<div class="pair">
+<figure><img src="images/report-top.png" alt="The report's start"><figcaption>The report's start: its title, the study's description and a contents list of the steps.</figcaption></figure>
+<figure><img src="images/report-2.png" alt="A plot in the report"><figcaption>Further down: the summary, and the plot with both lines, its title and its label.</figcaption></figure>
+</div>
+<p>The report is a folder of an HTML file and PNG pictures, so you can copy it to a website, or send it to someone with any web browser.</p>
+<h4>Opening a study again</h4>
+<p>Click <b>Open</b> on the toolbar: your recent studies are listed, and <b>Folder</b> takes the name of any other. Or drag a study's folder from the Filer into the Study window. Then click <b>Run all</b> to bring its data back.</p>
+<div class="box try"><b class="label">TRY IT</b>Quit Octave, start it again, open the CO2 study and click <b>Run all</b>. Everything comes back. Then click <b>Report</b> and read your study in NetSurf.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part4">Part IV: More Worked Examples<small>Two datasets at once, complex numbers, and signals</small></h2>
+<p>Part III used the Study window to explore one dataset. The three chapters in this part go further: a study that brings two datasets together, then two scripts that show off Octave's mathematics, one for complex numbers and one for engineering signals. You'll find all three in <code>!Octave.Examples</code>: hold <kbd>Shift</kbd> and double-click <code>!Octave</code> to open it.</p>
+<div class="box tip"><b class="label">TIP</b>Copy the Examples folder somewhere of your own before you use it: drag it from the <code>!Octave</code> window to a Filer window of your own (the pictures in this part used <code>HardDisc4.Examples</code>). A study, or a report from <code>publish</code>, writes its files next to the script, and it's best to leave the application's own folder unchanged.</div>
+
+<h3 class="chapter" id="ch14"><span>14</span> Two datasets: temperature and carbon dioxide</h3>
+<p>In Part III the CO2 record rose year after year. Has the world warmed with it? This study answers that with a second dataset: <b>NASA's GISTEMP</b> record of global surface temperature, one value a month since January 1880 (<a href="#credits">credits</a>). Each value is an <b>anomaly</b>: how far that month was above or below the 1951&ndash;1980 average, in &deg;C.</p>
+<p>You'll do it all from the Study window's menus except one step, which you type. Remember to clear each box with <kbd>Ctrl</kbd>+<kbd>U</kbd> before you type in it. That step shows how any command can become part of a study.</p>
+
+<h4>Bringing in both files</h4>
+<ol class="steps">
+<li>Go to a folder of your own and click <b>New study</b>. Call it <code>Warming</code>.</li>
+<li>Drag <code>gistemp-monthly</code> from the Examples folder into the Study window, then drag in <code>co2-mlo-monthly</code> too.</li>
+<li>Rename the datasets (Menu over each one, <b>Rename</b>): <code>temp</code> for the temperatures and <code>co2</code> for the carbon dioxide.</li>
+</ol>
+<figure><img src="images/w-imported.png" alt="Both datasets imported"><figcaption>Both files imported: 1752 months of temperatures from 1880, and 824 months of CO2 from 1958.</figcaption></figure>
+<p>The two datasets don't line up. The temperatures start 78 years before the CO2 measurements do, and their dates fall on different days of the month. To compare them, we need the CO2 level for each month in <code>temp</code>.</p>
+
+<h4>A step you type: matching the dates</h4>
+<p><code>interp1</code> does that. Given the CO2 readings and their dates, it works out the CO2 level on each of <code>temp</code>'s dates, reading between the measurements where it has to. Type it in the console:</p>
+<pre>temp.CO2 = interp1 (co2.Date, co2.Average, temp.Date);</pre>
+<p><code>temp</code> now has a <b>CO2</b> column. For the 938 months before March 1958 there's no reading to work from, so those values are <b>missing</b>, and the Study window says so.</p>
+<p>The command isn't in the study yet, because you typed it. To add it, click <b>History</b> on the console's toolbar, click Menu over the command, and choose <b>Add to study</b>. It becomes step 5, just as if a menu had done it.</p>
+<div class="box rem"><b class="label">REMEMBER</b>History &rarr; <b>Add to study</b> turns any command you've typed into a step. Use it for anything the menus don't do.</div>
+
+<h4>Tidying and a new column</h4>
+<ol class="steps">
+<li>On <code>temp</code>'s menu, choose <b>Keep rows where</b> and type <code>! isnan (CO2)</code>. <code>!</code> means &ldquo;not&rdquo; and <code>isnan</code> finds missing values, so this keeps the 814 months that have both a temperature and a CO2 level.</li>
+<li>On <code>temp</code>'s menu, choose <b>New column</b> and type <code>Doublings = log2 (CO2 / 280)</code>.</li>
+</ol>
+<p>Why <code>log2</code>? Before the industrial age the air held about 280 parts per million of CO2. Each time that amount doubles, the extra warming it causes is about the same. So the natural thing to compare with temperature is how many times CO2 has doubled: <code>Doublings</code> is 0 at 280 ppm and 1 at 560 ppm. It runs from 0.16 in 1958 to 0.62 now.</p>
+
+<h4>Fitting temperature to carbon dioxide</h4>
+<ol class="steps">
+<li>On <b>Doublings</b>' menu choose <b>Use as X axis</b>.</li>
+<li>On <b>Anomaly</b>'s menu choose <b>Trend line</b> and type <code>1</code> for a straight line.</li>
+</ol>
+<figure><img src="images/w-trend.png" alt="The straight-line fit in the console"><figcaption>The straight-line fit: 2.7153 &deg;C for each doubling of CO2.</figcaption></figure>
+<p>The first number in <code>p</code> is the slope: <b>2.7 &deg;C of warming for each doubling of CO2</b>. The fit adds two columns. <b>Anomaly_fit</b> is the temperature the line predicts from each month's CO2. <b>Anomaly_left</b> is what's left over: the month's actual temperature minus the prediction.</p>
+<div class="box warn"><b class="label">WARNING</b>It's a good fit, but 2.7 &deg;C isn't the climate's sensitivity to CO2. The temperature has also been pushed up by other greenhouse gases and held down by the haze from pollution, and the oceans are still catching up. Climate scientists work the sensitivity out with physical models as well as data like this; the IPCC's best estimate is about 3 &deg;C for a doubling, once the climate has settled. A fit shows that two things go together. It can't tell you everything else that went on at the same time.</div>
+
+<h4>Seeing it, and how close the match is</h4>
+<ol class="steps">
+<li>On <b>Date</b>'s menu choose <b>Use as X axis</b> again, so plots run through time.</li>
+<li>On <b>Anomaly</b>'s menu choose <b>Plot against Date</b>.</li>
+<li>On <b>Anomaly_fit</b>'s menu choose <b>Add to last plot</b>.</li>
+<li>Give the figure a title from its menu: <b>Title</b>, <code>Global temperature and the CO2 fit</code>.</li>
+</ol>
+<figure><img src="images/w-plot.png" alt="Temperature and the CO2 fit"><figcaption>The monthly temperatures in blue, and the red line worked out from CO2 alone.</figcaption></figure>
+<p>The red line was worked out from CO2 alone, yet it follows the temperatures through sixty-seven years. The blue jumps around it are weather, and events like El Ni&ntilde;o, which a CO2 record can't predict.</p>
+<p>Finally, on <b>Anomaly</b>'s menu choose <b>Correlation with</b> &rarr; <b>Doublings</b>. The answer is <b>r = 0.93</b>. That's a strong link (1 would be perfect), though not as close as the CO2 averages and their trend in Part III, because of the weather.</p>
+<figure><img src="images/w-steps.png" alt="The finished Warming study"><figcaption>The finished study: ten steps, one of them typed.</figcaption></figure>
+<p>The plot and its title are one step. Changes you make to a figure from its menu join the step that drew it, so the report shows the finished figure.</p>
+<p>Click <b>Report</b>, and the whole study runs again from the start and comes out as a web page.</p>
+<figure><img src="images/w-report-plot.png" alt="The plot in the report"><figcaption>The report: the plot step's commands, including the title added from the figure's menu, and its figure.</figcaption></figure>
+<div class="box try"><b class="label">TRY IT</b>Add a step: on <b>Anomaly_left</b>'s menu choose <b>Histogram</b>. How far from the line are most months? Then choose <b>Use as X axis</b> on Doublings again (the fit is always against the X axis) and try a degree 2 trend line: does the curve fit any better? It adds a step of its own; delete it from the step menu if you'd rather keep the straight line.</div>
+
+<h3 class="chapter" id="ch15"><span>15</span> Complex numbers</h3>
+<p>Octave works with complex numbers as easily as with real ones. <code>i</code> (or <code>j</code>) is the square root of &minus;1, and nearly every function takes complex arguments. The script <code>complex_tour</code> shows five things you can do with them, each in a section of its own. Open the Examples folder in the Files window (or <code>cd</code> to it) and type</p>
+<pre>run complex_tour</pre>
+<figure><img src="images/cx-run.png" alt="complex_tour after running"><figcaption>After <code>run complex_tour</code>: the results in the console, and the last of its three figures.</figcaption></figure>
+<h4>What it shows</h4>
+<table>
+<tr><th>Section</th><th>What happens</th></tr>
+<tr><td>Complex numbers are built in</td><td><code>z = 3 + 4i</code>. <code>abs</code> gives its size (5), <code>angle</code> its direction in radians (0.9273), and <code>conj</code> its mirror image, 3 &minus; 4i. <code>exp (1i*pi) + 1</code>, Euler's identity, comes out as 1.2e&minus;16i, which is zero apart from rounding.</td></tr>
+<tr><td>Roots of unity</td><td><code>roots</code> finds every root of a polynomial, complex ones too. Here it solves z<sup>7</sup> = 1: seven answers, evenly spaced round the unit circle.</td></tr>
+<tr><td>Domain colouring</td><td>A function of a complex number can't be drawn as an ordinary graph. This picture of (z<sup>2</sup> &minus; 1)/(z<sup>2</sup> + 1) colours each point by the direction of the answer and shades it by the answer's size.</td></tr>
+<tr><td>A conformal map</td><td>w = z + 1/z turns slightly off-centre circles into the outline of a wing and the lines round it. This is the Joukowski map, used to design early aircraft wings.</td></tr>
+<tr><td>Residues and a contour integral</td><td><code>residue</code> finds the poles of 1/(z<sup>2</sup> + 1) and their residues. Then <code>integral</code> integrates the function round a circle about z = i, and gets &pi;, which is 2&pi;i times the residue inside. That's the residue theorem, checked numerically.</td></tr>
+</table>
+<figure><img src="images/cx-roots.png" alt="The seven 7th roots of unity"><figcaption>The seven 7th roots of unity.</figcaption></figure>
+<figure><img src="images/cx-domain.png" alt="Domain colouring"><figcaption>Domain colouring. The zeros, at +1 and &minus;1, and the poles, at +i and &minus;i, are where every colour meets; round the zeros the colours turn one way and round the poles the other.</figcaption></figure>
+<p>The domain colouring is built from ordinary matrix operations. <code>meshgrid</code> makes a 400 &times; 400 grid of points, the function is worked out at all 160,000 at once, <code>hsv2rgb</code> turns direction and size into colours, and <code>image</code> draws the result.</p>
+<h4>A report of a script</h4>
+<p>Any script split into sections with <code>%%</code> lines can be made into a report, just like a study. Type</p>
+<pre>publish complex_tour.m</pre>
+<p>Octave runs the script and writes <code>html.complex_tour/html</code>, a web page with each section's text, its commands, their results and its figures. Unlike the Study window's <b>Report</b>, <code>publish</code> doesn't open the page itself: double-click it in a Filer window to read it in NetSurf. (If you go into the <code>html</code> folder in the Files window instead, that changes Octave's current folder too: click <b>Parent</b> to come back before you run the next script.)</p>
+<figure><img src="images/cx-report.png" alt="The complex_tour report in NetSurf"><figcaption>The start of the report: the comment lines in each section become its text.</figcaption></figure>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>Give <code>publish</code> the name with <code>.m</code> on the end: without it, Octave can't tell that you mean a script file. On RISC OS the file's name is <code>complex_tour/m</code>, and Octave sees it as <code>complex_tour.m</code>.</div>
+
+<h3 class="chapter" id="ch16"><span>16</span> Signals and systems</h3>
+<p>The script <code>signal_study</code> is an engineering example. It makes a noisy signal, finds what's in it, designs a filter to clean it up, and looks at how a simple mechanical system responds to vibration. The signal is made up, so you know the right answers before you start. Type</p>
+<pre>run signal_study</pre>
+<h4>Finding the tones in the noise</h4>
+<p>The signal is one second of data sampled 1000 times. It's a 50 Hz tone, plus a quieter 120 Hz tone, plus random noise as strong as the tones. Plotted, it looks like a scribble:</p>
+<figure><img src="images/sig-signal.png" alt="The noisy signal"><figcaption>The first 0.2 s of the signal. The tones are in there somewhere.</figcaption></figure>
+<p><code>fft</code>, the fast Fourier transform, splits the signal into frequencies. Its answers are complex numbers: their size is how much of each frequency there is. The two tones stand out, and the script prints <code>strongest = 50 120</code>.</p>
+<figure><img src="images/sig-spectrum.png" alt="The spectrum"><figcaption>The spectrum: two peaks, at 50 and 120 Hz, above the noise.</figcaption></figure>
+<h4>A filter</h4>
+<p>To keep the 50 Hz tone and lose the rest, the script designs a <b>low-pass filter</b> that passes what's below 80 Hz and stops what's above it. It has 101 terms, made from a <code>sinc</code> function shaped by a <code>hamming</code> window. <code>freqz</code> shows how the filter treats each frequency: how much it lets through (the gain) and how much it delays it (the phase).</p>
+<figure><img src="images/sig-response.png" alt="The filter's frequency response"><figcaption>The filter's frequency response: up to about 70 Hz the signal goes through almost untouched, 80 Hz is halved (&minus;6 dB), and everything above 100 Hz is cut by more than 50 dB.</figcaption></figure>
+<p><code>filter</code> runs the signal through it. What comes out is a clean 50 Hz wave, slightly delayed. The script measures what's left of the 120 Hz tone: <code>left_at_120Hz = 3.27e-3</code>, a third of one per cent.</p>
+<figure><img src="images/sig-filtered.png" alt="Before and after the filter"><figcaption>Before (grey) and after (orange) the filter.</figcaption></figure>
+<h4>A vibrating system: Bode and Nyquist plots</h4>
+<p>The last section models a mass on a spring with a damper: a car's suspension, say, or a machine on its mounts. Its natural frequency is &omega;<sub>n</sub> = 10 rad/s and its damping ratio is &zeta; = 0.2. In control engineering, such a system is described by its transfer function, a ratio of two polynomials:</p>
+<pre>H(s) = &omega;n&sup2; / (s&sup2; + 2 &zeta; &omega;n s + &omega;n&sup2;)</pre>
+<p>Its <b>poles</b>, the roots of the bottom polynomial, are &minus;2 &plusmn; 9.798i. They're complex: their real part says how fast a vibration dies away, and their imaginary part says how fast it swings. Putting s = i&omega; in H gives the system's response at each frequency &omega;, and the script shows it two standard ways.</p>
+<figure><img src="images/sig-bode.png" alt="Bode plot"><figcaption>The Bode plot: gain and phase against frequency, on a log scale. The peak is the resonance.</figcaption></figure>
+<figure><img src="images/sig-run.png" alt="Nyquist plot and the results"><figcaption>The Nyquist plot, with the script's results in the console.</figcaption></figure>
+<p>The peak in the Bode plot is the resonance, just under 10 rad/s. There the system moves 2.55 times as far as it's pushed: <code>peak_gain_dB = 8.13</code>, within 0.01 dB of what theory says for &zeta; = 0.2. The Nyquist plot draws the same response as one curve in the complex plane. Control engineers read it for stability: a system you add feedback to stays stable if the curve doesn't loop round the red cross at &minus;1.</p>
+<div class="box try"><b class="label">TRY IT</b>Open <code>signal_study</code> in your editor and change <code>zeta = 0.2</code> to <code>0.05</code>, then run it again. The resonance gets sharper and taller. Then try <code>publish signal_study.m</code> for a report with all six figures.</div>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part5">Part V: Going Further<small>Figures, help, and what's still to come</small></h2>
+
+<h3 class="chapter" id="ch17"><span>17</span> Figures in depth</h3>
+<p>Any plotting command makes a figure: <code>plot</code>, <code>bar</code>, <code>hist</code>, <code>scatter</code>, <code>surf</code>, <code>mesh</code>, <code>contour</code> and dozens more. Figures are drawn by RISC3D and redrawn whenever they change.</p>
+<h4>The mouse in a figure</h4>
+<table>
+<tr><th>Do</th><th>Does</th></tr>
+<tr><td>Drag with Select on a 3D plot</td><td>Turns it round. With <b>Pan</b> chosen, moves it instead.</td></tr>
+<tr><td>Drag with Adjust</td><td>Moves (pans) the plot.</td></tr>
+<tr><td>Scroll wheel</td><td>Zooms in and out round the pointer.</td></tr>
+<tr><td>Click with <b>Zoom</b> chosen</td><td>Zooms in there; with Adjust, out.</td></tr>
+<tr><td>Drag the bottom right-hand corner</td><td>Makes the figure bigger or smaller.</td></tr>
+</table>
+<figure><img src="images/surf-rotate.png" alt="Rotating a surface"><figcaption><code>surf (peaks (40))</code>, being turned round with Rotate on.</figcaption></figure>
+<p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was drawn. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Save as</b> on the figure's menu lets you name it; a name ending <code>.jpg</code> saves a JPEG, and anything else a PNG. <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
+
+<h3 class="chapter" id="ch18"><span>18</span> Getting help</h3>
+<p>Every Octave function has help. Type <code>doc</code> and a function's name (<code>doc polyfit</code>), or choose <b>Documentation</b> on the console's menu, and it opens in the Help window. Its menu has <b>See also</b>, the related functions, and <b>Online manual</b>, the whole Octave manual in your web browser. <code>help polyfit</code> shows the same text in the console.</p>
+<figure><img src="images/help-window.png" alt="The Help window"><figcaption>The Help window showing polyfit.</figcaption></figure>
+<p>The Octave manual (<a href="https://docs.octave.org/v11.3.0/">docs.octave.org</a>) and the Octave community (<a href="https://octave.org/support">octave.org/support</a>) cover the language itself.</p>
+
+<h3 class="chapter" id="ch19"><span>19</span> Speed, and what isn't there yet</h3>
+<h4>Speed</h4>
+<p>Octave works fastest on whole tables at once. <code>y = 2 * x</code> on a million numbers is quick; a loop doing one number at a time is slow, as it is on every computer. Matrix work (multiplying, solving, eigenvalues) uses OpenBLAS, and the other cores of the processor when MWC is installed. To run on one core only, <code>*Set Octave$NoMWC 1</code> before starting Octave.</p>
+<h4>Sparse matrices and stiff equations</h4>
+<p>Octave on RISC OS includes SuiteSparse and SUNDIALS, so sparse matrices work as on any other system: <code>\</code>, <code>lu</code>, <code>chol</code> and <code>qr</code> on a sparse matrix use UMFPACK, CHOLMOD and SPQR, and the stiff solvers <code>ode15s</code> and <code>ode15i</code> (and <code>decic</code>, for their starting values) use SUNDIALS, with KLU when you give a sparse Jacobian.</p>
+<div class="box tip"><b class="label">TIP</b>If <code>ode15s</code> stops at once with "IDASolve failed", its first step was too big for the problem (this happens in Octave on every system). Give it a small one: <code>ode15s (f, tspan, y0, odeset ("InitialStep", 1e-6))</code>.</div>
+<h4>Not there yet</h4>
+<table>
+<tr><th>Missing</th><th>What happens</th></tr>
+<tr><td>File dialogues (<code>uigetfile</code>, <code>questdlg</code>, <code>inputdlg</code>) and buttons in figures (<code>uicontrol</code>)</td><td>Not yet: they're the next step for the desktop front end.</td></tr>
+<tr><td>A debugger and a variable editor, as in Octave's Qt version</td><td>Not yet.</td></tr>
+<tr><td>Saving figures as PDF, SVG or EPS</td><td>PNG and JPEG work (<b>Save PNG</b>, <b>Save as</b>, <code>print</code>, <code>saveas</code>); the vector formats need a library that isn't there yet.</td></tr>
+<tr><td>Java</td><td>Not in this version.</td></tr>
+</table>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="part6">Part VI: The Part of Tens</h2>
+
+<h3 class="chapter" id="ch20"><span>20</span> Ten keys and clicks to learn first</h3>
+<ol>
+<li><kbd>&uarr;</kbd> in the console: the last command again.</li>
+<li><kbd>Escape</kbd>: clear the line, or stop what's running.</li>
+<li><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd>: copy and paste, with any RISC OS program.</li>
+<li>A semicolon at the end of a command: no long list of numbers.</li>
+<li>Menu over anything in the Study window: what you can do with it.</li>
+<li>Double-click a column: plot it.</li>
+<li>Drag a data file into the Study window: import it.</li>
+<li>Drag with Select on a 3D figure: turn it round. Adjust-drag: move it. The wheel: zoom.</li>
+<li><code>doc</code> and a name: help on any function.</li>
+<li><b>Run all</b>, then <b>Report</b>: the study, checked and published.</li>
+</ol>
+
+<h3 class="chapter" id="ch21"><span>21</span> Ten problems and what to do about them</h3>
+<table>
+<tr><th>Problem</th><th>What to do</th></tr>
+<tr><td>"!Octave needs !MesaLibs" when it starts</td><td>Install !MesaLibs from PackMan into <code>!Boot.Resources</code>.</td></tr>
+<tr><td>Double-clicking !Octave does nothing, or says the file type isn't known</td><td>!SharedLibs isn't installed, or the Filer hasn't seen it: install it, and restart.</td></tr>
+<tr><td>Not enough memory</td><td>Octave needs 128 MB free to start. Quit other programs.</td></tr>
+<tr><td>A command never finishes</td><td>Press <kbd>Escape</kbd> or click <b>Stop</b>.</td></tr>
+<tr><td>"'x' undefined"</td><td>There's no variable or function of that name. Check the spelling (Octave cares about capitals), or <b>Run all</b> if you've just opened a study.</td></tr>
+<tr><td>"That step stopped with an error, so it wasn't added to the study"</td><td>Read the error below it. Often a typing slip in a condition or expression: try again.</td></tr>
+<tr><td>An import has columns of text where you expected numbers</td><td>Something in that column isn't a number (a footnote, a unit). Tidy the file in a text editor and import it again, or use the column as it is.</td></tr>
+<tr><td>A plot is empty or squashed</td><td>Check the column marked X axis; choose another with <b>Use as X axis</b>. Click <b>Reset view</b> after zooming.</td></tr>
+<tr><td>Report says "The report wasn't made"</td><td>A step fails when the study runs from the start. Click <b>Run all</b> to see which, and fix or delete it.</td></tr>
+<tr><td>User guide or a report doesn't open</td><td>No web browser has been seen by the Filer. Open NetSurf's directory, or double-click the HTML file yourself.</td></tr>
+</table>
+
+<h3 class="chapter" id="ch22"><span>22</span> Ten things for experienced users</h3>
+<ol>
+<li>The study's script is plain Octave: <code>run CO2.m</code> and <code>publish CO2.m</code> work in Octave on any system that has the three helper functions below (copy them from <code>!Octave.share.octave.11/3/0.m.riscos</code>).</li>
+<li><code>study_import (file)</code> reads a delimited text table (or a <code>.mat</code> file) into a structure of columns; <code>study_summary (x)</code> prints the summary table; <code>study_spectrum (t, y, order)</code> the detrended amplitude spectrum and its strongest period. All three have <code>help</code> and tests.</li>
+<li>Any scalar structure whose fields are columns of the same length counts as a dataset in the Study window, however you made it.</li>
+<li>Steps run as typed commands: the console shows each one, and the History window keeps them.</li>
+<li>File names: Octave uses Unix paths (<code>/IXFS::ROL.$/riscos/HardDisc4/CO2/CO2.m</code>); the RISC OS form works in the folder box and the Study window's fields.</li>
+<li><code>edit name</code> opens a file in StrongED or Edit through the Filer; files are given type Text so the editor takes them.</li>
+<li><code>isguirunning</code> is true on the desktop, so scripts that check for a GUI behave as under Octave's Qt version.</li>
+<li><code>*Set Octave$WimpDebug 1</code> before starting logs every Wimp event to <code>&lt;Wimp$ScrapDir&gt;.OctaveDbg</code>, for bug reports.</li>
+<li><code>pkg install</code> works for Octave Forge packages written in Octave code, with !SparkFS for the archives; packages with compiled parts don't, yet.</li>
+<li>The recent studies list is <code>&lt;Choices$Write&gt;.Octave.Studies</code>, one folder per line.</li>
+</ol>
+
+<!-- ======================================================================= -->
+<h2 class="part" id="appA">Appendix: menus, buttons and keys</h2>
+<h4>Study window toolbar</h4>
+<table>
+<tr><th>Button</th><th>Does</th></tr>
+<tr><td>New study</td><td>A new study folder and script in the current folder.</td></tr>
+<tr><td>Open</td><td>Recent studies, or a folder by name.</td></tr>
+<tr><td>Import</td><td>A data file by name (or drag one into the window).</td></tr>
+<tr><td>Run all</td><td>The whole study again, from an empty workspace.</td></tr>
+<tr><td>Report</td><td>Publishes the study as a web page, and opens it.</td></tr>
+<tr><td>Script</td><td>The study's script in your text editor.</td></tr>
+</table>
+<h4>Column menu (a column of numbers)</h4>
+<table>
+<tr><th>Item</th><th>Does</th></tr>
+<tr><td>Summary</td><td>Count, missing, min, max, mean, median, standard deviation.</td></tr>
+<tr><td>Plot against <i>X</i></td><td>A new figure of the column against the X axis (also: double-click).</td></tr>
+<tr><td>Add to last plot</td><td>The column as another line on the last figure.</td></tr>
+<tr><td>Histogram</td><td>How the values are spread, in 30 bands.</td></tr>
+<tr><td>Trend line &#9656;</td><td>A polynomial fit of the degree typed; adds <i>name</i>_fit and <i>name</i>_left.</td></tr>
+<tr><td>Moving average &#9656;</td><td>A smoothed column over the rows typed.</td></tr>
+<tr><td>Cycles (spectrum)</td><td>The frequencies in the column, and the period of the strongest.</td></tr>
+<tr><td>Correlation with &#9656;</td><td>r with the column chosen.</td></tr>
+<tr><td>Missing values &#9656;</td><td>Values below the number typed become missing.</td></tr>
+<tr><td>Use as X axis</td><td>Plots and fits use this column across.</td></tr>
+<tr><td>Rename &#9656;, Delete column</td><td>As they say.</td></tr>
+</table>
+<h4>Dataset menu</h4>
+<p>Summary &middot; Plot all against <i>X</i> &middot; Keep rows where &#9656; &middot; New column &#9656; (<code>name = expression</code>) &middot; Rename &#9656; &middot; Delete.</p>
+<h4>Figure menu</h4>
+<p>Rotate &middot; Zoom &middot; Pan &middot; Reset view &middot; Grid &middot; Axes &middot; Title &#9656; &middot; X label &#9656; &middot; Y label &#9656; &middot; Legend &middot; Save as &#9656; (file name: .png or .jpg) &middot; Close.</p>
+<h4>Console keys</h4>
+<p><kbd>&uarr;</kbd>/<kbd>&darr;</kbd> history &middot; <kbd>&larr;</kbd>/<kbd>&rarr;</kbd>/<kbd>Home</kbd>/<kbd>End</kbd> move &middot; <kbd>Ctrl</kbd>+<kbd>U</kbd> clear line &middot; <kbd>Escape</kbd> clear or stop &middot; <kbd>Ctrl</kbd>+<kbd>C</kbd>/<kbd>Ctrl</kbd>+<kbd>V</kbd> copy and paste &middot; <kbd>Return</kbd> run.</p>
+
+<h2 class="part" id="credits">Data credits and licences</h2>
+<p>The carbon dioxide data is NOAA's monthly mean record from the Mauna Loa Observatory, Hawaii: data provided by the NOAA Global Monitoring Laboratory, Boulder, Colorado, USA (<a href="https://gml.noaa.gov/ccgg/trends/">gml.noaa.gov/ccgg/trends</a>), with observations from March 1958 to April 1974 by the Scripps Institution of Oceanography. NOAA's data is in the public domain. It was used here as republished, unchanged, by the datahub "co2-ppm" data package; NOAA hasn't endorsed this guide.</p>
+<p>The temperature data is NASA's GISTEMP v4 global land and ocean temperature index: GISTEMP Team, GISS Surface Temperature Analysis (GISTEMP), version 4, NASA Goddard Institute for Space Studies (<a href="https://data.giss.nasa.gov/gistemp/">data.giss.nasa.gov/gistemp</a>); Lenssen, N., and others (2019), Improvements in the GISTEMP uncertainty model, J. Geophys. Res. Atmos., 124. Values are monthly anomalies in &deg;C from the 1951&ndash;1980 average. NASA's data is in the public domain. It was used here as republished, unchanged, by the datahub "global-temp" data package; NASA hasn't endorsed this guide.</p>
+<p>GNU Octave is &copy; the Octave Project Developers, free software under the GNU General Public Licence version 3 or later (<a href="https://octave.org">octave.org</a>). OpenBLAS is under the BSD licence. JPEG, BMP and GIF files are read and written with Sean Barrett's stb_image libraries (public domain). SuiteSparse 7.14.1 (Timothy A. Davis and others) and SUNDIALS 7.9.0 (Lawrence Livermore National Security and Southern Methodist University) are built in, under their own licences: see <code>!Octave.Licences</code>. RISC3D and the Mesa libraries are under their own licences, in !MesaLibs.</p>
+</main>
+</body>
+</html>

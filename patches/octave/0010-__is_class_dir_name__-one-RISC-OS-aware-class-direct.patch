@@ -1,0 +1,161 @@
+From 598985b0da0f58d3f388f969ec824377fdce6d37 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:53:59 +0200
+Subject: [PATCH 10/44] __is_class_dir_name__: one RISC OS-aware
+ class-directory test ("_x" lists as "@x"); used by what, oruntests, rundemos,
+ pkg install, __run_test_suite__
+---
+ scripts/miscellaneous/__is_class_dir_name__.m | 51 +++++++++++++++++++
+ scripts/miscellaneous/module.mk               |  1 +
+ scripts/miscellaneous/what.m                  |  2 +-
+ scripts/pkg/private/install.m                 |  2 +-
+ scripts/testfun/__run_test_suite__.m          |  9 ++--
+ scripts/testfun/oruntests.m                   |  2 +-
+ scripts/testfun/rundemos.m                    |  2 +-
+ 7 files changed, 59 insertions(+), 10 deletions(-)
+ create mode 100644 scripts/miscellaneous/__is_class_dir_name__.m
+
+diff --git a/scripts/miscellaneous/__is_class_dir_name__.m b/scripts/miscellaneous/__is_class_dir_name__.m
+new file mode 100644
+index 0000000..3bffc9e
+--- /dev/null
++++ b/scripts/miscellaneous/__is_class_dir_name__.m
+@@ -0,0 +1,51 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {@var{tf} =} __is_class_dir_name__ (@var{name})
++## Undocumented internal function.
++## @end deftypefn
++
++## True if directory name NAME is an old-style class directory ("@x").
++## On RISC OS a class directory "@x" is stored and listed as "_x", because
++## "@" can't be in a RISC OS name; names starting "__" are not classes.
++
++function tf = __is_class_dir_name__ (name)
++
++  persistent riscos = any (strfind (__octave_config_info__ ("canonical_host_type"),
++                                    "riscos"));
++
++  if (iscellstr (name))
++    tf = cellfun (@__is_class_dir_name__, name);
++    return;
++  endif
++
++  tf = (numel (name) > 1 && name(1) == "@")
++       || (riscos && numel (name) > 1 && name(1) == "_" && name(2) != "_");
++
++endfunction
++
++
++%!assert (__is_class_dir_name__ ("@ftp"))
++%!assert (! __is_class_dir_name__ ("ftp"))
++%!assert (! __is_class_dir_name__ ("__x"))
++%!assert (__is_class_dir_name__ ({"@a", "b"}), [true, false])
+diff --git a/scripts/miscellaneous/module.mk b/scripts/miscellaneous/module.mk
+index 11c59a2..d7c520c 100644
+--- a/scripts/miscellaneous/module.mk
++++ b/scripts/miscellaneous/module.mk
+@@ -12,6 +12,7 @@ FCN_FILE_DIRS += \
+ 
+ %canon_reldir%_FCN_FILES = \
+   %reldir%/.oct-config \
++  %reldir%/__is_class_dir_name__.m \
+   %reldir%/bug_report.m \
+   %reldir%/bunzip2.m \
+   %reldir%/cast.m \
+diff --git a/scripts/miscellaneous/what.m b/scripts/miscellaneous/what.m
+index 2477a6a..8b8cc97 100644
+--- a/scripts/miscellaneous/what.m
++++ b/scripts/miscellaneous/what.m
+@@ -163,7 +163,7 @@ function w = __what__ (dir)
+       if (isfile (fullfile (dir, nm)))
+         w.mex{end+1} = nm;
+       endif
+-    elseif (nm(1) == "@")
++    elseif (__is_class_dir_name__ (nm))
+       if (isfolder (fullfile (dir, nm)))
+         w.classes{end+1} = nm;
+       endif
+diff --git a/scripts/pkg/private/install.m b/scripts/pkg/private/install.m
+index 38ff7c8..99998bd 100644
+--- a/scripts/pkg/private/install.m
++++ b/scripts/pkg/private/install.m
+@@ -679,7 +679,7 @@ function write_index (desc, dir, index_file, global_install)
+   endif
+ 
+   ## Get classes in dir
+-  class_idx = find (strncmp (files, '@', 1));
++  class_idx = find (__is_class_dir_name__ (files));
+   for k = 1:length (class_idx)
+     class_name = files {class_idx(k)};
+     class_dir = fullfile (dir, class_name);
+diff --git a/scripts/testfun/__run_test_suite__.m b/scripts/testfun/__run_test_suite__.m
+index 2ea8d14..bf70138 100644
+--- a/scripts/testfun/__run_test_suite__.m
++++ b/scripts/testfun/__run_test_suite__.m
+@@ -197,12 +197,9 @@ function [pass, fail, xfail, xbug, skip, rtskip, regress] = __run_test_suite__ (
+     saved_dir = pwd ();
+     unwind_protect
+       [dnm, fnm] = fileparts (d);
+-      ## RISC OS: a class directory "@x" is listed as "_x" (UnixLib can't
+-      ## store "@"); don't cd into it either, or its methods shadow functions.
+-      is_class_dir = (fnm(1) == "@"
+-                      || (numel (fnm) > 1 && fnm(1) == "_" && fnm(2) != "_"
+-                          && any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos"))));
+-      if (! is_class_dir)
++      ## Don't cd into a class directory ("@x", listed as "_x" on RISC OS),
++      ## or its methods shadow functions.
++      if (! __is_class_dir_name__ (fnm))
+         cd (d);
+       endif
+       for i = 1:length (lst)
+diff --git a/scripts/testfun/oruntests.m b/scripts/testfun/oruntests.m
+index 3228e4a..df132c8 100644
+--- a/scripts/testfun/oruntests.m
++++ b/scripts/testfun/oruntests.m
+@@ -89,7 +89,7 @@ function run_all_tests (directory, do_class_dirs)
+         elseif (has_functions (ff))
+           no_tests(end+1) = f;
+         endif
+-      elseif (f(1) == "@")
++      elseif (__is_class_dir_name__ (f))
+         f = fullfile (directory, f);
+         if (isfolder (f))
+           dirs(end+1) = f;
+diff --git a/scripts/testfun/rundemos.m b/scripts/testfun/rundemos.m
+index 0d31a25..c185d68 100644
+--- a/scripts/testfun/rundemos.m
++++ b/scripts/testfun/rundemos.m
+@@ -85,7 +85,7 @@ function run_all_demos (directory, do_class_dirs)
+           input ("Press <enter> to continue: ", "s");
+         endif
+       endif
+-    elseif (f(1) == "@")
++    elseif (__is_class_dir_name__ (f))
+       f = fullfile (directory, f);
+       if (isfolder (f))
+         dirs(end+1) = f;
+-- 
+2.43.0
+

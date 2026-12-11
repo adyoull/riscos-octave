@@ -1,0 +1,53 @@
+From 79c473ce028e92ae0c9c680b12616959e97f4f9e Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:38:18 +0200
+Subject: [PATCH 17/44] which, type tests: fftw is an .oct file only when built
+ dynamically
+---
+ scripts/help/type.m  | 6 +++++-
+ scripts/help/which.m | 5 +++--
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/help/type.m b/scripts/help/type.m
+index 3865547..4db0076 100644
+--- a/scripts/help/type.m
++++ b/scripts/help/type.m
+@@ -151,7 +151,11 @@ endfunction
+ %! txt = type ("ls", "-q");
+ %! assert (regexp (txt{1}, '[#\s]*Copyright \(C\) 2006'));
+ 
+-%!assert (type ("fftw"){1}, "fftw is a dynamically-linked function")
++## In static builds (the RISC OS port) fftw is a built-in, not an .oct file.
++%!testif ; exist ("fftw") == 3
++%! assert (type ("fftw"){1}, "fftw is a dynamically-linked function")
++%!testif ; exist ("fftw") == 5
++%! assert (type ("fftw"){1}, "fftw is a built-in function")
+ %!assert (type ("cat"){1}, "cat is a built-in function")
+ %!assert (type ("+"){1}, "+ is an operator")
+ %!assert (type ("end"){1}, "end is a keyword")
+diff --git a/scripts/help/which.m b/scripts/help/which.m
+index e9c2138..8f0aec7 100644
+--- a/scripts/help/which.m
++++ b/scripts/help/which.m
+@@ -100,7 +100,8 @@ endfunction
+ %!test
+ %! str = which ("ls");
+ %! assert (str(end-17:end), fullfile ("miscellaneous", "ls.m"));
+-%!test
++## In static builds (the RISC OS port) fftw is a built-in, not an .oct file.
++%!testif ; exist ("fftw") == 3
+ %! str = which ("fftw");
+ %! assert (str(end-7:end), "fftw.oct");
+ %!assert <*49434> (which ("inputParser"), file_in_loadpath ("inputParser.m"))
+@@ -111,7 +112,7 @@ endfunction
+ 
+ %!assert (which ("__NO_SUCH_NAME__"), "")
+ 
+-%!test
++%!testif ; exist ("fftw") == 3
+ %! str = which ("fftw");
+ %! assert (str(end-7:end), "fftw.oct");
+ %! fftw = 12;
+-- 
+2.43.0
+

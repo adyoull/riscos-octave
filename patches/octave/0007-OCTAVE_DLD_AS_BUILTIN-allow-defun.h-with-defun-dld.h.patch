@@ -1,0 +1,38 @@
+From d42946dffecbc28bafec101532d64aa9bf575e4f Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:21:54 +0200
+Subject: [PATCH 07/44] OCTAVE_DLD_AS_BUILTIN: allow defun.h with defun-dld.h
+---
+ libinterp/corefcn/defun-dld.h | 2 +-
+ libinterp/corefcn/defun.h     | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/libinterp/corefcn/defun-dld.h b/libinterp/corefcn/defun-dld.h
+index f3b42a6..5dd0cca 100644
+--- a/libinterp/corefcn/defun-dld.h
++++ b/libinterp/corefcn/defun-dld.h
+@@ -28,7 +28,7 @@
+ 
+ #include "octave-config.h"
+ 
+-#if defined (octave_defun_h)
++#if defined (octave_defun_h) && ! defined (OCTAVE_DLD_AS_BUILTIN)
+ #  error defun.h and defun-dld.h both included in same file!
+ #endif
+ 
+diff --git a/libinterp/corefcn/defun.h b/libinterp/corefcn/defun.h
+index eb3bc44..08e0300 100644
+--- a/libinterp/corefcn/defun.h
++++ b/libinterp/corefcn/defun.h
+@@ -28,7 +28,7 @@
+ 
+ #include "octave-config.h"
+ 
+-#if defined (octave_defun_dld_h)
++#if defined (octave_defun_dld_h) && ! defined (OCTAVE_DLD_AS_BUILTIN)
+ #  error defun.h and defun-dld.h both included in same file!
+ #endif
+ 
+-- 
+2.43.0
+

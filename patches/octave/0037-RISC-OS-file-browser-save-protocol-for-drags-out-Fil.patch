@@ -1,0 +1,217 @@
+From e66c35e22f553213cd2f1800f8b3cfbb7aa2acb4 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:05:52 +0200
+Subject: [PATCH 37/44] RISC OS file browser: save protocol for drags out,
+ Filer background, tighter selection
+
+Dragging files out now uses the save protocol (Message_DataSave, then
+copy to the path in DataSaveAck and send DataLoad), so the Filer copies
+them, as with archivers.  Background colour 1 as the Filer (theme tile),
+rubber-band selection tests the icon not the cell, Full info widens the
+window to fit.  Checked on ROL 1.0.0098 (RISC OS 5.31-36) under QEMU.
+---
+ liboctave/util/riscos-filer.cc | 69 +++++++++++++++++++++++++++++-----
+ liboctave/util/riscos-wimp.cc  | 12 ++++++
+ liboctave/util/riscos-wimp.h   |  4 ++
+ 3 files changed, 75 insertions(+), 10 deletions(-)
+
+diff --git a/liboctave/util/riscos-filer.cc b/liboctave/util/riscos-filer.cc
+index e522c81..fb46875 100644
+--- a/liboctave/util/riscos-filer.cc
++++ b/liboctave/util/riscos-filer.cc
+@@ -63,6 +63,7 @@ static sort_mode s_sort = by_name;
+ static int s_cols = 1, s_cell_w = 200, s_cell_h = 116;
+ static int s_vis_w = 900;
+ static int s_menu_item = -1;         // item the menu is for
++static std::map<int, std::string> s_saves;   // our DataSave my_ref -> source
+ static bool s_menu_selected_it = false;   // menu click selected it for us
+ 
+ // ---- helpers ----
+@@ -391,6 +392,18 @@ relayout ()
+ {
+   layout ();
+   set_extent_and_redraw ();
++  if (s_display == full_info && s_window)
++    {
++      int st[10];
++      st[0] = s_window;
++      _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++      int want = s_cell_w + 16;
++      if ((st[8] & (1 << 16)) && st[3] - st[1] < want)
++        {
++          st[3] = st[1] + want;
++          _swix (Wimp_OpenWindow, _INR (1, 2), st, 0);
++        }
++    }
+ }
+ 
+ // ---- drawing ----
+@@ -420,7 +433,7 @@ draw_item (int k)
+   int x0, y0, x1, y1;
+   item_box (k, x0, y0, x1, y1);
+   unsigned sel = it.selected ? (1u << 21) : 0;
+-  const unsigned colours = 0x07000000u;       // black on white
++  const unsigned colours = 0x17000000u;       // black on colour 1
+   switch (s_display)
+     {
+     case large_icons:
+@@ -609,8 +622,10 @@ start_drag_out (int k, int sx, int sy)
+       int w = ptr[3], icon = ptr[4];
+       if (w == s_window || w == -1)
+         return;
+-      // Message_DataLoad for each selected object: the Filer copies,
+-      // an editor loads, Octave's console runs or inserts.
++      // The save protocol, as archivers do it: Message_DataSave with the
++      // leaf name to whatever is under the pointer; the Filer (or an
++      // application) answers DataSaveAck with the full path to use; we
++      // copy the object there and send DataLoad (s_save_hook).
+       for (const item& it : s_items)
+         {
+           if (! it.selected)
+@@ -618,21 +633,44 @@ start_drag_out (int k, int sx, int sy)
+           int m[64];
+           std::memset (m, 0, sizeof (m));
+           m[3] = 0;
+-          m[4] = 3;                            // Message_DataLoad
++          m[4] = 1;                            // Message_DataSave
+           m[5] = w; m[6] = icon; m[7] = ptr[0]; m[8] = ptr[1];
+           m[9] = static_cast<int> (it.size);
+           m[10] = it.app ? 0x2000 : it.dir ? 0x1000
+                   : (it.type < 0 ? 0xFFD : it.type);
+-          std::string p = ro_path (it);
+-          if (p.size () > 200)
++          if (it.name.size () > 180)
+             continue;
+-          std::strcpy (reinterpret_cast<char *> (&m[11]), p.c_str ());
+-          m[0] = static_cast<int> ((44 + p.size () + 1 + 3) & ~3u);
+-          _swix (Wimp_SendMessage, _INR (0, 3), 18, m, w, icon);
++          std::strcpy (reinterpret_cast<char *> (&m[11]), it.name.c_str ());
++          m[0] = static_cast<int> ((44 + it.name.size () + 1 + 3) & ~3u);
++          if (! _swix (Wimp_SendMessage, _INR (0, 3), 18, m, w, icon))
++            s_saves[m[2]] = ro_path (it);
+         }
+     });
+ }
+ 
++// DataSaveAck for one of our drags: copy the object to the path given,
++// then Message_DataLoad to finish the protocol.
++static bool
++save_hook (int *blk)
++{
++  if (blk[4] != 2)                             // Message_DataSaveAck
++    return false;
++  auto it = s_saves.find (blk[3]);
++  if (it == s_saves.end ())
++    return false;
++  std::string src = it->second;
++  s_saves.erase (it);
++  const char *dest = reinterpret_cast<const char *> (&blk[11]);
++  // Recurse into directories, force over an older copy, no questions.
++  std::string cmd = "Copy " + src + " " + dest + " RF~C~V";
++  if (_swix (OS_CLI, _IN (0), cmd.c_str ()))
++    return true;
++  blk[3] = blk[2];
++  blk[4] = 3;                                  // Message_DataLoad
++  _swix (Wimp_SendMessage, _INR (0, 2), 18, blk, blk[1]);
++  return true;
++}
++
+ static void
+ start_rubber_band (int sx, int sy, bool adjust)
+ {
+@@ -655,6 +693,16 @@ start_rubber_band (int sx, int sy, bool adjust)
+         {
+           int x0, y0, x1, y1;
+           item_box (k, x0, y0, x1, y1);
++          // The icon itself (sprite and name), not the whole cell.
++          if (s_display == large_icons)
++            {
++              int cx = (x0 + x1) / 2;
++              int half = std::max (34, s_items[k].text_w / 2 + 4);
++              x0 = cx - half;
++              x1 = cx + half;
++            }
++          else
++            x1 = x0 + 4 + 40 + s_items[k].text_w + 12;
+           if (x1 < ax || x0 > bx || y1 < ay || y0 > by)
+             continue;
+           if (! s_items[k].selected)
+@@ -968,7 +1016,7 @@ create (const callbacks& cb)
+   def[6] = -1;
+   def[7] = static_cast<int> (0xBF000002u);    // Filer: no horizontal bar
+   unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
+-  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 0;
++  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 1;   // as the Filer
+   col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
+   def[10] = 0; def[11] = -h; def[12] = w; def[13] = 0;
+   def[14] = 0x0000013D;
+@@ -986,6 +1034,7 @@ create (const callbacks& cb)
+     }
+   s_vis_w = w;
+   riscos_wimp::add_window (s_window, window_event);
++  riscos_wimp::add_message_hook (save_hook);
+   return true;
+ }
+ 
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index b11cccb..a20175c 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -101,6 +101,7 @@ static unsigned int s_last_refresh = 0;
+ 
+ static std::map<int, window_handler> s_windows;
+ static std::function<void (int *)> s_drag_end;      // a window's drag
++static std::vector<std::function<bool (int *)>> s_message_hooks;
+ static std::vector<std::function<void ()>> s_idle;
+ 
+ // timer polls during computations
+@@ -1302,6 +1303,10 @@ poll_once (bool block_wait)
+         data_load (blk);
+       else if (blk[4] == 3 && s_windows.count (blk[5]))
+         s_windows[blk[5]] (17, blk);           // a drop on one of ours
++      else
++        for (auto& h : s_message_hooks)        // e.g. a DataSaveAck
++          if (h (blk))
++            break;
+       break;
+ 
+     default:
+@@ -1847,6 +1852,12 @@ show_console ()
+     open_console ();
+ }
+ 
++void
++add_message_hook (const std::function<bool (int *)>& f)
++{
++  s_message_hooks.push_back (f);
++}
++
+ void
+ on_drag_end (const std::function<void (int *)>& f)
+ {
+@@ -2022,6 +2033,7 @@ int columns () { return 80; }
+ void poll_now () { }
+ void add_window (int, const window_handler&) { }
+ void on_drag_end (const std::function<void (int *)>&) { }
++void add_message_hook (const std::function<bool (int *)>&) { }
+ void remove_window (int) { }
+ void add_idle (const std::function<void ()>&) { }
+ void add_close_hook (const std::function<void ()>&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index abf0de9..3bf6437 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -68,6 +68,10 @@ extern OCTAVE_API void remove_window (int handle);
+ // After Wimp_DragBox: called once with the User_Drag_Box block.
+ extern OCTAVE_API void on_drag_end (const std::function<void (int *)>& f);
+ 
++// Wimp messages nothing else took (the block of a User_Message); return
++// true when handled.
++extern OCTAVE_API void add_message_hook (const std::function<bool (int *)>& f);
++
+ // Work to do between commands (in read_line, after each event), where the
+ // interpreter may be called: draw figures, close figures.
+ extern OCTAVE_API void add_idle (const std::function<void ()>& f);
+-- 
+2.43.0
+

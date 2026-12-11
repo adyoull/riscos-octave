@@ -1,0 +1,270 @@
+From df2b4759269c9764f6f4748188162c3c38550073 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:51:37 +0200
+Subject: [PATCH 43/44] RISC OS: keep the desktop running while Octave starts
+
+Octave became a Wimp task at the top of main but didn't poll until the
+first prompt: the interpreter's start-up (reading the function folders
+and startup files) froze the whole desktop - 100 s on ROL in QEMU.
+
+- loading_poll: until the first prompt, polls the Wimp at most every
+  0.08 s, called from file_stat and dir_entry::read, which start-up uses
+  all the time.  Only the console exists then, so redraws, moves and keys
+  typed ahead are safe; logs any gap over a second (Octave$WimpDebug).
+- The console is titled "Octave: starting" until the prompt, has the
+  caret while starting (keys typed then run at the prompt), and is
+  redrawn whole when its toolbar arrives (the Wimp's copy of the old text
+  was left on screen).
+- Octave$WimpDebug logs when the task started and the first prompt.
+
+On ROL the console draws at once and other tasks run throughout
+(start-up 92 s, no gap over 1 s); on the Pi the console is up in 1 s
+and the prompt in about 11 s.
+---
+ liboctave/system/dir-ops.cc   |  7 +++
+ liboctave/system/file-stat.cc |  6 +++
+ liboctave/util/riscos-wimp.cc | 96 +++++++++++++++++++++++++++++++----
+ liboctave/util/riscos-wimp.h  |  3 ++
+ 4 files changed, 101 insertions(+), 11 deletions(-)
+
+diff --git a/liboctave/system/dir-ops.cc b/liboctave/system/dir-ops.cc
+index c080b00..c794cc6 100644
+--- a/liboctave/system/dir-ops.cc
++++ b/liboctave/system/dir-ops.cc
+@@ -41,6 +41,9 @@
+ #include "dirent-wrappers.h"
+ 
+ #include "dir-ops.h"
++#if defined (__riscos__)
++#  include "riscos-wimp.h"
++#endif
+ #include "file-ops.h"
+ #include "oct-error.h"
+ #include "oct-sysdep.h"
+@@ -91,6 +94,10 @@ dir_entry::read ()
+ {
+   string_vector retval;
+ 
++#if defined (__riscos__)
++  riscos_wimp::loading_poll ();
++#endif
++
+   if (ok ())
+     {
+       std::list<std::string> dirlist;
+diff --git a/liboctave/system/file-stat.cc b/liboctave/system/file-stat.cc
+index a211e34..b173ea6 100644
+--- a/liboctave/system/file-stat.cc
++++ b/liboctave/system/file-stat.cc
+@@ -32,6 +32,9 @@
+ #include <cstring>
+ 
+ #include "file-ops.h"
++#if defined (__riscos__)
++#  include "riscos-wimp.h"
++#endif
+ #include "file-stat.h"
+ #include "stat-wrappers.h"
+ #include "strmode-wrapper.h"
+@@ -188,6 +191,9 @@ file_stat::update_internal (bool force)
+ {
+   if (! m_initialized || force)
+     {
++#if defined (__riscos__)
++      riscos_wimp::loading_poll ();
++#endif
+       m_initialized = false;
+       m_fail = false;
+ 
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 1e0b5ee..d049492 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -183,10 +183,12 @@ interrupt ()
+   octave_interrupt_state = 1;
+   octave_signal_caught = true;
+ }
+-static char s_title[] = "Octave";
++static char s_title[40] = "Octave: starting";
+ 
+ static void read_output ();
+ static void console_refresh (bool scroll_to_end);
++static bool caret_in_console ();
++static void place_caret ();
+ 
+ // ---------------------------------------------------------------------
+ // Small helpers
+@@ -256,6 +258,8 @@ to_latin1 (const std::string& s)
+ 
+ static void append_raw (const char *p, std::size_t n);
+ static std::string s_prompt;                   // the prompt being shown
++static bool s_started = false;                 // the first prompt is shown
++static bool s_in_poll = false;                 // loading_poll is polling
+ static std::string s_out_partial;              // output line not ended yet
+ 
+ // Output while Octave waits at the prompt (from a menu action, a figure):
+@@ -675,14 +679,30 @@ console_refresh (bool scroll_to_end)
+       s_ext_h = height;
+     }
+ 
+-  if (s_reading)
+-    {
+-      int col = static_cast<int> (s_partial.size () + s_cursor);
+-      int x = s_margin + col * s_cw;
+-      int y = -s_top - n * s_lh;
+-      _swix (Wimp_SetCaretPosition, _INR (0, 5), s_console, -1, x, y,
+-             s_lh, -1);
+-    }
++  // At the prompt the caret is always on the line.  While Octave starts it
++  // follows the text only if it is in the console already (given when the
++  // console opens, or by a click), so keys typed then are kept for the
++  // prompt and the caret isn't taken from another task.
++  if (s_reading || (! s_started && caret_in_console ()))
++    place_caret ();
++}
++
++static bool
++caret_in_console ()
++{
++  int cb[6];
++  return ! _swix (Wimp_GetCaretPosition, _IN (1), cb) && cb[0] == s_console;
++}
++
++static void
++place_caret ()
++{
++  int n = total_lines ();
++  int col = static_cast<int> (s_partial.size () + s_cursor);
++  int x = s_margin + col * s_cw;
++  int y = -s_top - n * s_lh;
++  _swix (Wimp_SetCaretPosition, _INR (0, 5), s_console, -1, x, y,
++         s_lh, -1);
+ }
+ 
+ static unsigned int
+@@ -759,6 +779,8 @@ open_console ()
+   _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
+   open_toolbar (s_console);
+   console_refresh (true);
++  if (! s_started)
++    place_caret ();
+ }
+ 
+ static void
+@@ -1217,6 +1239,8 @@ poll_once (bool block_wait)
+                     s_sel_l0 = s_sel_l1 = line;
+                     s_sel_c0 = s_sel_c1 = col;
+                     console_refresh (false);   // puts the caret back
++                    if (! s_reading)
++                      place_caret ();          // starting or busy: type ahead
+                   }
+                 else if (b & 0x40)             // Select drag: select
+                   {
+@@ -1493,6 +1517,12 @@ read_line (const std::string& prompt, bool& eof)
+ 
+   if (! s_hook_installed)
+     {
++      int t_now = 0;
++      _swix (OS_ReadMonotonicTime, _OUT (0), &t_now);
++      dbg ("timing: first prompt at %d cs", t_now);
++      s_started = true;
++      std::snprintf (s_title, sizeof (s_title), "Octave");
++      _swix (Wimp_ForceRedraw, _INR (0, 2), s_console, 0x4B534154, 3);
+       // The interpreter has set its own hook by now; chain to it.
+       s_prev_hook = octave_signal_hook;
+       octave_signal_hook = signal_hook;
+@@ -2159,10 +2189,22 @@ create_toolbar (int parent, const std::vector<tool_item>& items,
+   add_window (bar, [bar] (int reason, int *block)
+               { return toolbar_event (bar, reason, block); });
+   if (parent == s_console)
+-    s_top = tb->height;
++    {
++      // The text moves down under the bar: while Octave starts the console
++      // is already showing (loading_poll), so redraw all of it, or the
++      // Wimp's copy of the old text stays on screen.
++      s_top = tb->height;
++      console_refresh (true);
++      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console,
++             -0x1000000, -0x1000000, 0x1000000, 0x1000000);
++    }
+   auto tw = s_text_windows.find (parent);
+   if (tw != s_text_windows.end ())
+-    tw->second->top = tb->height;
++    {
++      tw->second->top = tb->height;
++      _swix (Wimp_ForceRedraw, _INR (0, 4), parent,
++             -0x1000000, -0x1000000, 0x1000000, 0x1000000);
++    }
+   return tb->height;
+ }
+ 
+@@ -2493,6 +2535,32 @@ close_down ()
+   dbg ("close_down end");
+ }
+ 
++// Octave's start-up (reading its function folders, PKG_ADD files, the
++// rc files) takes a minute or more on a slow machine before the first
++// prompt.  Poll the Wimp from the file calls it makes all through that
++// time (file_stat, dir_entry::read), at most every 0.08 s, so the desktop
++// keeps running.  Only the console exists then: redraws, moves and keys
++// typed ahead are safe, and anything else waits for the prompt.
++static int s_last_load_poll = 0;
++
++void
++loading_poll ()
++{
++  if (! s_active || s_started || s_reading || s_in_poll)
++    return;
++  int t = 0;
++  _swix (OS_ReadMonotonicTime, _OUT (0), &t);
++  if (s_last_load_poll && t - s_last_load_poll < 8)
++    return;
++  if (s_last_load_poll && t - s_last_load_poll > 100)
++    dbg ("timing: %d cs without a poll while loading", t - s_last_load_poll);
++  s_last_load_poll = t;
++  s_in_poll = true;
++  poll_once (false);
++  s_in_poll = false;
++  _swix (OS_ReadMonotonicTime, _OUT (0), &s_last_load_poll);
++}
++
+ bool
+ start (const std::string& name)
+ {
+@@ -2567,6 +2635,11 @@ start (const std::string& name)
+ 
+   s_active = true;
+   std::atexit (close_down);
++  {
++    int t = 0;
++    _swix (OS_ReadMonotonicTime, _OUT (0), &t);
++    dbg ("timing: Wimp task started at %d cs", t);
++  }
+ 
+   open_console ();
+   return true;
+@@ -2586,6 +2659,7 @@ std::string read_line (const std::string&, bool& eof) { eof = true; return ""; }
+ void clear () { }
+ int columns () { return 80; }
+ void poll_now () { }
++void loading_poll () { }
+ void add_window (int, const window_handler&) { }
+ void on_drag_end (const std::function<void (int *)>&) { }
+ void add_message_hook (const std::function<bool (int *)>&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index e06ffdb..b4b940f 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -56,6 +56,9 @@ extern OCTAVE_API int columns ();
+ // Deal with waiting Wimp events now, without blocking (safe in the middle
+ // of a computation: only redraws, window moves and key buffering).
+ extern OCTAVE_API void poll_now ();
++// While Octave starts (until the first prompt): poll the Wimp if it is
++// time to, so the desktop doesn't stop.  Cheap to call often.
++extern OCTAVE_API void loading_poll ();
+ 
+ // A window handler gets the Wimp_Poll reason and block; it returns true if
+ // it dealt with the event.  Window events go to the handler for the window
+-- 
+2.43.0
+

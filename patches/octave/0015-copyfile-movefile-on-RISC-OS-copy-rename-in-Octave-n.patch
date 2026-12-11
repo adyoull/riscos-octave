@@ -1,0 +1,208 @@
+From e26f6eab2b8409c6e57e4e10e583d7e255b75574 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:37:49 +0200
+Subject: [PATCH 15/44] copyfile, movefile: on RISC OS copy/rename in Octave
+ (no cp or mv)
+---
+ scripts/miscellaneous/copyfile.m              |   8 +-
+ scripts/miscellaneous/module.mk               |   1 +
+ scripts/miscellaneous/movefile.m              |   8 +-
+ .../miscellaneous/private/__riscos_copy__.m   | 136 ++++++++++++++++++
+ 4 files changed, 151 insertions(+), 2 deletions(-)
+ create mode 100644 scripts/miscellaneous/private/__riscos_copy__.m
+
+diff --git a/scripts/miscellaneous/copyfile.m b/scripts/miscellaneous/copyfile.m
+index 53618ff..8c0a310 100644
+--- a/scripts/miscellaneous/copyfile.m
++++ b/scripts/miscellaneous/copyfile.m
+@@ -116,7 +116,13 @@ function [status, msg, msgid] = copyfile (f1, f2, force)
+   p1 = sprintf ('"%s" ', f1{:});
+   p2 = tilde_expand (f2);
+ 
+-  if (isdir && length (p1) > max_cmd_line)
++  if (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++    ## RISC OS port: no "cp" or "mv"; copy (or rename) in Octave.
++    [sts, msg] = __riscos_copy__ (f1, p2, false);
++    if (! sts)
++      msgid = "copyfile";
++    endif
++  elseif (isdir && length (p1) > max_cmd_line)
+     l2 = length (p2) + length (cmd) + 6;
+     while (! isempty (f1))
+       p1 = sprintf ('"%s" ', f1{1});
+diff --git a/scripts/miscellaneous/module.mk b/scripts/miscellaneous/module.mk
+index d7c520c..b251789 100644
+--- a/scripts/miscellaneous/module.mk
++++ b/scripts/miscellaneous/module.mk
+@@ -4,6 +4,7 @@ FCN_FILE_DIRS += \
+ 
+ %canon_reldir%_PRIVATE_FCN_FILES = \
+   %reldir%/private/__memoize__.m \
++  %reldir%/private/__riscos_copy__.m \
+   %reldir%/private/__publish_html_output__.m \
+   %reldir%/private/__publish_latex_output__.m \
+   %reldir%/private/__w2mpth__.m \
+diff --git a/scripts/miscellaneous/movefile.m b/scripts/miscellaneous/movefile.m
+index de7e7bb..a37902b 100644
+--- a/scripts/miscellaneous/movefile.m
++++ b/scripts/miscellaneous/movefile.m
+@@ -127,7 +127,13 @@ function [status, msg, msgid] = movefile (f1, f2, force)
+   p1 = sprintf ('"%s" ', f1{:});
+   p2 = tilde_expand (f2);
+ 
+-  if (isdir && length (p1) > max_cmd_line)
++  if (any (strfind (__octave_config_info__ ("canonical_host_type"), "riscos")))
++    ## RISC OS port: no "cp" or "mv"; copy (or rename) in Octave.
++    [sts, msg] = __riscos_copy__ (f1, p2, true);
++    if (! sts)
++      msgid = "movefile";
++    endif
++  elseif (isdir && length (p1) > max_cmd_line)
+     l2 = length (p2) + length (cmd) + 6;
+     while (! isempty (f1))
+       p1 = sprintf ('"%s" ', f1{1});
+diff --git a/scripts/miscellaneous/private/__riscos_copy__.m b/scripts/miscellaneous/private/__riscos_copy__.m
+new file mode 100644
+index 0000000..65302c3
+--- /dev/null
++++ b/scripts/miscellaneous/private/__riscos_copy__.m
+@@ -0,0 +1,136 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {[@var{status}, @var{msg}] =} __riscos_copy__ (@var{src}, @var{dst}, @var{move})
++## Undocumented internal function.
++## @end deftypefn
++
++## RISC OS port: copyfile and movefile without "cp" or "mv", which RISC OS
++## doesn't have.  SRC is a cellstr of existing files or folders (already
++## globbed); DST is a folder (each source goes inside it, as "cp -r" does)
++## or, for a single source, the new name.  With MOVE, each source is
++## renamed, or copied and then deleted when rename fails (another disc).
++
++function [status, msg] = __riscos_copy__ (src, dst, move)
++
++  status = true;
++  msg = "";
++  dst_is_dir = isfolder (dst);
++
++  for i = 1:numel (src)
++    s = src{i};
++    if (dst_is_dir)
++      [~, nm, ext] = fileparts (strtrim_sep (s));
++      d = fullfile (dst, [nm, ext]);
++    else
++      d = dst;
++    endif
++
++    if (move)
++      [err, msg] = rename (s, d);
++      if (err == 0)
++        continue;
++      endif
++    endif
++
++    [status, msg] = copy_one (s, d);
++    if (! status)
++      return;
++    endif
++
++    if (move)
++      if (isfolder (s))
++        [status, msg] = rmdir (s, "s");
++      else
++        [err, msg] = unlink (s);
++        status = (err == 0);
++      endif
++      if (! status)
++        return;
++      endif
++    endif
++  endfor
++
++endfunction
++
++function s = strtrim_sep (s)
++  while (numel (s) > 1 && any (s(end) == filesep ("all")))
++    s(end) = [];
++  endwhile
++endfunction
++
++function [status, msg] = copy_one (s, d)
++
++  status = true;
++  msg = "";
++
++  if (isfolder (s))
++    if (! isfolder (d))
++      [status, msg] = mkdir (d);
++      if (! status)
++        return;
++      endif
++    endif
++    lst = dir (s);
++    for k = 1:numel (lst)
++      nm = lst(k).name;
++      if (strcmp (nm, ".") || strcmp (nm, ".."))
++        continue;
++      endif
++      [status, msg] = copy_one (fullfile (s, nm), fullfile (d, nm));
++      if (! status)
++        return;
++      endif
++    endfor
++    return;
++  endif
++
++  [fin, msg] = fopen (s, "rb");
++  if (fin < 0)
++    status = false;
++    return;
++  endif
++  [fout, msg] = fopen (d, "wb");
++  if (fout < 0)
++    fclose (fin);
++    status = false;
++    return;
++  endif
++  unwind_protect
++    while (true)
++      buf = fread (fin, 1048576, "uint8=>uint8");
++      if (isempty (buf))
++        break;
++      endif
++      if (fwrite (fout, buf, "uint8") != numel (buf))
++        status = false;
++        msg = "write failed";
++        break;
++      endif
++    endwhile
++  unwind_protect_cleanup
++    fclose (fin);
++    fclose (fout);
++  end_unwind_protect
++
++endfunction
+-- 
+2.43.0
+

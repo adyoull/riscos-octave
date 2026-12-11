@@ -1,0 +1,65 @@
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos1, 11 Dec 2026)
+=============================================================
+
+Octave is a high-level language for numerical computing, mostly
+compatible with MATLAB.  This port is a desktop application with its own
+windows, plots drawn with the graphics hardware, and maths on all the
+cores of a multi-core machine.
+
+The User guide (on the icon bar menu, or Guide.index here) explains
+everything below step by step.
+
+Starting
+  Double-click !Octave.  A console window opens with the Files and Study
+  windows; type commands at the "octave:1>" prompt.  The desktop keeps
+  running while Octave starts and while it works.
+
+What you get
+  - The Octave language and its function library: linear algebra
+    (OpenBLAS, on the worker cores with MWC), FFTs (FFTW), sparse
+    matrices (SuiteSparse), stiff ODE and DAE solvers (SUNDIALS),
+    optimisation (GLPK), Qhull, ARPACK, statistics, strings, cells,
+    structs, classdef classes.
+  - Figures in their own windows, drawn with EGL and RISC3D: 2D and 3D
+    plots, images, surfaces; rotate, zoom (also with the wheel) and pan
+    with the mouse; save as PNG or JPEG.
+  - Windows for Files, Workspace, Command History and Help, with
+    toolbars for the things you do most.
+  - The Study window: build a data study from menus (import CSV files,
+    tidy, plot, fit, correlate) and turn it into a web-page report.
+  - publish, help and doc; pkg install and load; zip, tar and friends
+    through SparkFS.
+  - Examples: a climate study's data, complex numbers, and signals.
+
+Not yet
+  - Dialog boxes from scripts (uigetfile, questdlg), uicontrols.
+  - The debugger view and the variable editor.
+  - PDF and other vector output from print; Java.
+
+Requirements
+  - RISC OS 5 with the shared library support (!SharedLibs, SOManager).
+  - !MesaLibs (riscos-mesa 20.3.5-27 or later) in !Boot.Resources: the
+    figures need it, and !Octave won't start without it.
+  - MWC for multi-core maths (without it, everything runs on one core).
+  - !SparkFS for zip and tar archives; NetSurf for the guide and reports.
+  - A 128 MB WimpSlot; more for big data.
+
+Tested on a Raspberry Pi 4 with RISC OS 5 and MWC, and on RISC OS on
+Linux.
+
+System variables (optional)
+  Octave$NoMWC    set: don't use the worker cores
+  Octave$Threads  1 to 8: how many threads the maths library uses
+
+Files
+  octave          the program (ELF)
+  lib             libopenblas.so.0
+  share           Octave's function files and data
+  Guide           the User guide (HTML)
+  Examples        example scripts and data
+  Licences        the licences of Octave and the libraries in it
+
+Octave is free software under the GNU General Public Licence, version 3
+or later, and comes with no warranty; see Licences.  The source of this
+build, with all its libraries, is at
+  https://github.com/adyoull/riscos-octave

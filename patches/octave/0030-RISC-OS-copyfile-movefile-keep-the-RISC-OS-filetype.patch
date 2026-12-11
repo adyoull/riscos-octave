@@ -1,0 +1,33 @@
+From 5db1122d9a8db7f2f6743e6f4f5d5f4751e8442f Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 16:49:54 +0200
+Subject: [PATCH 30/44] RISC OS: copyfile/movefile keep the RISC OS filetype
+---
+ scripts/miscellaneous/private/__riscos_copy__.m | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/scripts/miscellaneous/private/__riscos_copy__.m b/scripts/miscellaneous/private/__riscos_copy__.m
+index 65302c3..00d35ec 100644
+--- a/scripts/miscellaneous/private/__riscos_copy__.m
++++ b/scripts/miscellaneous/private/__riscos_copy__.m
+@@ -133,4 +133,17 @@ function [status, msg] = copy_one (s, d)
+     fclose (fout);
+   end_unwind_protect
+ 
++  ## Keep the RISC OS filetype (an Obey file stays Obey, an ELF stays ELF).
++  ## 0x1000 is a folder or an archive SparkFS has open: nothing to copy.
++  if (status)
++    try
++      ft = __riscos_filetype__ (s);
++      if (ft >= 0 && ft < 0x1000 && ft != __riscos_filetype__ (d))
++        __riscos_filetype__ (d, ft);
++      endif
++    catch
++      ## A filing system without filetypes: the data is what matters.
++    end_try_catch
++  endif
++
+ endfunction
+-- 
+2.43.0
+

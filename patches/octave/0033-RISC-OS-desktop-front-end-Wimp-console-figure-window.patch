@@ -1,0 +1,1963 @@
+From 5e02f6f149099e5a306033fe6ef9fd33a2284a4e Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 19:35:21 +0200
+Subject: [PATCH 33/44] RISC OS desktop front end: Wimp console, figure
+ windows, drag and drop
+
+Octave runs as a Wimp task when Octave$Wimp is set: a console window
+(Font_Paint), riscos_command_editor for input, a ticker-driven poll during
+computation, Escape interrupts, icon bar menu, Message_DataLoad. Figures
+open in Wimp windows drawn through EGL window surfaces.
+
+Checked against the 2026 PRM: redraw loop runs while R0 != 0, message
+list for Wimp_Initialise (a null R3 means Quit only), DataLoad is &3,
+R2 = 0 for Wimp_GetWindowState/OpenWindow, extent shrinks after scrolling.
+---
+ libinterp/corefcn/riscos-toolkit.cc |  540 ++++++++++++-
+ liboctave/util/cmd-edit.cc          |   33 +
+ liboctave/util/module.mk            |    2 +
+ liboctave/util/riscos-wimp.cc       | 1089 +++++++++++++++++++++++++++
+ liboctave/util/riscos-wimp.h        |   79 ++
+ src/main-cli.cc                     |   17 +
+ 6 files changed, 1736 insertions(+), 24 deletions(-)
+ create mode 100644 liboctave/util/riscos-wimp.cc
+ create mode 100644 liboctave/util/riscos-wimp.h
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 22ec8be..878a896 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -47,14 +47,26 @@
+ 
+ #if defined (HAVE_OPENGL) && defined (__riscos__)
+ 
++#define EGL_EGLEXT_PROTOTYPES 1
+ #include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <EGL/eglext_riscos.h>
+ #include <kernel.h>
+ #include <swis.h>
+ 
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <vector>
++
++#include "interpreter-private.h"
++#include "riscos-wimp.h"
++
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
+-// One EGL display and context for the whole program, and one pbuffer that
+-// is made again when a figure of another size is drawn.
++// One EGL display and context for the whole program.  Figures drawn
++// off-screen (print, getframe) use one pbuffer, made again when the size
++// changes; figure windows on the desktop each have a window surface.
+ 
+ class riscos_egl
+ {
+@@ -66,7 +78,7 @@ public:
+     return s;
+   }
+ 
+-  // Make a WxH surface current.  Errors (with EGL's code) if it can't.
++  // Make a WxH off-screen surface current.
+   void make_current (int w, int h)
+   {
+     start ();
+@@ -90,7 +102,14 @@ public:
+         m_h = h;
+       }
+ 
+-    if (! eglMakeCurrent (m_dpy, m_surface, m_surface, m_context))
++    make_current (m_surface);
++  }
++
++  void make_current (EGLSurface s)
++  {
++    start ();
++
++    if (! eglMakeCurrent (m_dpy, s, s, m_context))
+       error ("riscos toolkit: eglMakeCurrent failed (EGL error 0x%x)",
+              eglGetError ());
+ 
+@@ -103,6 +122,43 @@ public:
+       }
+   }
+ 
++  // A surface for a Wimp window (follows its visible area).
++  EGLSurface window_surface (int handle)
++  {
++    start ();
++    if (! m_window_ok)
++      return EGL_NO_SURFACE;
++    EGLSurface s = eglCreateWindowSurface
++      (m_dpy, m_config, reinterpret_cast<EGLNativeWindowType> (handle),
++       nullptr);
++    return s;
++  }
++
++  void destroy (EGLSurface s)
++  {
++    if (s == EGL_NO_SURFACE)
++      return;
++    eglMakeCurrent (m_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    eglDestroySurface (m_dpy, s);
++  }
++
++  void swap (EGLSurface s) { eglSwapBuffers (m_dpy, s); }
++
++  void size (EGLSurface s, int& w, int& h)
++  {
++    EGLint ww = 0, hh = 0;
++    eglQuerySurface (m_dpy, s, EGL_WIDTH, &ww);
++    eglQuerySurface (m_dpy, s, EGL_HEIGHT, &hh);
++    w = ww;
++    h = hh;
++  }
++
++  // Redraw_Window_Request for a window with an EGL surface.
++  bool redraw (int *block)
++  {
++    return m_dpy != EGL_NO_DISPLAY && eglRedrawWindowRISCOS (m_dpy, block);
++  }
++
+   std::string description ()
+   {
+     start ();
+@@ -129,18 +185,23 @@ private:
+       error ("riscos toolkit: EGL has no OpenGL (EGL error 0x%x)",
+              eglGetError ());
+ 
+-    const EGLint want[] =
++    // Windows and pbuffers with one config (one context draws both).
++    EGLint want[] =
+       {
+-        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
++        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
+         EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+-        EGL_ALPHA_SIZE, 8,
+         EGL_DEPTH_SIZE, 24,
+         EGL_NONE
+       };
+     EGLint n = 0;
+-    if (! eglChooseConfig (m_dpy, want, &m_config, 1, &n) || n < 1)
+-      error ("riscos toolkit: no EGL config for OpenGL with a depth buffer");
++    m_window_ok = (eglChooseConfig (m_dpy, want, &m_config, 1, &n) && n > 0);
++    if (! m_window_ok)
++      {
++        want[1] = EGL_PBUFFER_BIT;
++        if (! eglChooseConfig (m_dpy, want, &m_config, 1, &n) || n < 1)
++          error ("riscos toolkit: no EGL config for OpenGL with a depth buffer");
++      }
+ 
+     m_context = eglCreateContext (m_dpy, m_config, EGL_NO_CONTEXT, nullptr);
+     if (m_context == EGL_NO_CONTEXT)
+@@ -155,31 +216,451 @@ private:
+   int m_w = 0;
+   int m_h = 0;
+   bool m_loaded = false;
++  bool m_window_ok = false;
++};
++
++// ---------------------------------------------------------------------
++// Figure windows on the desktop (when Octave runs as a Wimp task).
++
++struct fig_window
++{
++  int handle = 0;                    // Wimp window
++  EGLSurface surface = EGL_NO_SURFACE;
++  bool open = false;
++  bool dirty = true;
++  int drawn_w = 0, drawn_h = 0;      // size of the last frame drawn
++  int new_w = 0, new_h = 0;          // the user resized it: pixels
++  int new_x = 0, new_y = 0;
++  bool resized = false;
++  int area[4] = { 0, 0, 0, 0 };      // wanted visible area (OS units)
++  bool have_area = false;
++  char title[80] = "";
+ };
+ 
++static std::map<double, fig_window> s_figs;
++static std::vector<double> s_close_queue;
++static bool s_setting_position = false;
++static bool s_idle_added = false;
++
++static double
++figure_of (const graphics_object& go)
++{
++  graphics_object fig = go.get_ancestor ("figure");
++  return fig ? fig.get_handle ().value () : 0;
++}
++
++static void
++figure_title (const figure::properties& fp, double h, char *buf,
++              std::size_t len)
++{
++  std::string name = fp.get_name ();
++  bool numbered = fp.is_numbertitle ();
++  int n = static_cast<int> (h);
++  if (numbered && ! name.empty ())
++    std::snprintf (buf, len, "Figure %d: %s", n, name.c_str ());
++  else if (numbered)
++    std::snprintf (buf, len, "Figure %d", n);
++  else
++    std::snprintf (buf, len, "%s", name.c_str ());
++}
++
++// Figure position (pixels, from the bottom left of the screen) to the
++// window's visible area in OS units.
++static void
++visible_area (const figure::properties& fp, int area[4])
++{
++  Matrix pos = fp.get_boundingbox (true);   // x, y from the top left
++  Matrix scr = fp.get_boundingbox (false);
++  (void) scr;
++  Matrix p = fp.get_position ().matrix_value ();
++  int xo = riscos_wimp::x_os_per_pixel ();
++  int yo = riscos_wimp::y_os_per_pixel ();
++  int w = static_cast<int> (pos(2) + 0.5);
++  int h = static_cast<int> (pos(3) + 0.5);
++  int x = (fp.get_units () == "pixels" ? static_cast<int> (p(0)) : 100);
++  int y = (fp.get_units () == "pixels" ? static_cast<int> (p(1)) : 100);
++  x -= 1;                                   // Octave positions start at 1
++  y -= 1;
++  area[0] = x * xo;
++  area[1] = y * yo;
++  area[2] = (x + w) * xo;
++  area[3] = (y + h) * yo;
++}
++
++static void draw_window (double h, fig_window& fw);
++
++static bool
++window_event (double h, int reason, int *block)
++{
++  auto it = s_figs.find (h);
++  if (it == s_figs.end ())
++    return false;
++  fig_window& fw = it->second;
++
++  switch (reason)
++    {
++    case 1:                                    // Redraw_Window_Request
++      if (! riscos_egl::instance ().redraw (block))
++        {
++          // No frame yet: an empty redraw, then draw between commands.
++          _kernel_swi_regs r;
++          r.r[1] = reinterpret_cast<int> (block);
++          if (_kernel_swi (Wimp_RedrawWindow, &r, &r))
++            r.r[0] = 0;
++          while (r.r[0])
++            {
++              r.r[1] = reinterpret_cast<int> (block);
++              if (_kernel_swi (Wimp_GetRectangle, &r, &r))
++                break;
++            }
++          fw.dirty = true;
++        }
++      else if (fw.drawn_w == 0)
++        fw.dirty = true;
++      return true;
++
++    case 2:                                    // Open_Window_Request
++      {
++        _swix (Wimp_OpenWindow, _INR (1, 2), block, 0);
++        // The Wimp may have clamped the request: read what it did.
++        _swix (Wimp_GetWindowState, _INR (1, 2), block, 0);
++        int xo = riscos_wimp::x_os_per_pixel ();
++        int yo = riscos_wimp::y_os_per_pixel ();
++        int w = (block[3] - block[1]) / xo;
++        int hh = (block[4] - block[2]) / yo;
++        int x = block[1] / xo + 1;          // Octave positions start at 1
++        int y = block[2] / yo + 1;
++        if (w != fw.drawn_w || hh != fw.drawn_h)
++          fw.dirty = true;
++        if (w != fw.new_w || hh != fw.new_h || x != fw.new_x || y != fw.new_y)
++          {
++            fw.new_w = w;
++            fw.new_h = hh;
++            fw.new_x = x;
++            fw.new_y = y;
++            fw.resized = true;
++          }
++      }
++      return true;
++
++    case 3:                                    // Close_Window_Request
++      s_close_queue.push_back (h);
++      return true;
++
++    case 6:                                    // Mouse_Click
++      return true;
++
++    default:
++      return false;
++    }
++}
++
++static void
++create_window (double h, const figure::properties& fp)
++{
++  fig_window& fw = s_figs[h];
++  if (fw.handle)
++    return;
++
++  figure_title (fp, h, fw.title, sizeof (fw.title));
++
++  int area[4];
++  visible_area (fp, area);
++
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[0] = area[0]; def[1] = area[1]; def[2] = area[2]; def[3] = area[3];
++  def[6] = -1;
++  def[7] = static_cast<int> (0xAF000002u);  // back, close, title, toggle, size
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 0;   // white: the Wimp clears what GL doesn't cover
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -4096; def[12] = 8192; def[13] = 0;
++  def[14] = 0x0000013D;                     // title: indirected text
++  def[15] = 0;                              // work area ignores clicks
++  def[16] = 1;
++  def[17] = (64 << 16) | 128;
++  def[18] = reinterpret_cast<int> (fw.title);
++  def[19] = -1;
++  def[20] = sizeof (fw.title);
++  def[21] = 0;
++
++  if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &fw.handle))
++    {
++      fw.handle = 0;
++      return;
++    }
++
++  fw.surface = riscos_egl::instance ().window_surface (fw.handle);
++
++  riscos_wimp::add_window (fw.handle, [h] (int reason, int *block)
++                           { return window_event (h, reason, block); });
++}
++
++static void
++open_window (fig_window& fw, bool front)
++{
++  if (! fw.handle)
++    return;
++  int blk[10];
++  blk[0] = fw.handle;
++  _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
++  if (! fw.open && fw.have_area)
++    {
++      // The figure was moved while closed.
++      blk[1] = fw.area[0]; blk[2] = fw.area[1];
++      blk[3] = fw.area[2]; blk[4] = fw.area[3];
++    }
++  fw.have_area = false;
++  if (front)
++    blk[7] = -1;
++  _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++  fw.open = true;
++}
++
++static void
++close_window (fig_window& fw)
++{
++  if (fw.handle && fw.open)
++    {
++      int blk[1] = { fw.handle };
++      _swix (Wimp_CloseWindow, _IN (1), blk);
++    }
++  fw.open = false;
++}
++
++static void
++destroy_window (double h)
++{
++  auto it = s_figs.find (h);
++  if (it == s_figs.end ())
++    return;
++  fig_window& fw = it->second;
++  close_window (fw);
++  riscos_egl::instance ().destroy (fw.surface);
++  if (fw.handle)
++    {
++      riscos_wimp::remove_window (fw.handle);
++      int blk[1] = { fw.handle };
++      _swix (Wimp_DeleteWindow, _IN (1), blk);
++    }
++  s_figs.erase (it);
++}
++
++static void
++draw_window (double h, fig_window& fw)
++{
++  if (! fw.open || fw.surface == EGL_NO_SURFACE)
++    return;
++
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig)
++    return;
++
++  riscos_egl& egl = riscos_egl::instance ();
++  egl.make_current (fw.surface);
++  int w = 0, hh = 0;
++  egl.size (fw.surface, w, hh);
++  if (w < 1 || hh < 1)
++    return;
++
++  // The surface follows the window after a swap, so when the size has
++  // changed draw again straight away (at most three times).
++  for (int pass = 0; pass < 3; pass++)
++    {
++      opengl_functions glfcns;
++      opengl_renderer r (glfcns);
++      r.set_viewport (w, hh);
++      r.set_device_pixel_ratio (1);
++      r.draw (fig);
++      r.finish ();
++      egl.swap (fw.surface);
++
++      int w2 = 0, h2 = 0;
++      egl.size (fw.surface, w2, h2);
++      fw.dirty = (w2 != w || h2 != hh);
++      fw.drawn_w = w2;
++      fw.drawn_h = h2;
++      if (! fw.dirty || w2 < 1 || h2 < 1)
++        break;
++      w = w2;
++      hh = h2;
++    }
++}
++
++// Between commands: close what the user closed, record new sizes, draw.
++static void
++idle_work ()
++{
++  if (! s_close_queue.empty ())
++    {
++      std::vector<double> q;
++      q.swap (s_close_queue);
++      interpreter& interp = __get_interpreter__ ();
++      for (double h : q)
++        {
++          try
++            {
++              interp.feval ("close", ovl (h));
++            }
++          catch (const execution_exception&)
++            {
++              interp.recover_from_exception ();
++            }
++        }
++    }
++
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  for (auto& kv : s_figs)
++    {
++      fig_window& fw = kv.second;
++      if (fw.resized)
++        {
++          fw.resized = false;
++          graphics_object fig = gh_mgr.get_object (graphics_handle (kv.first));
++          if (fig && fig.get ("units").string_value () == "pixels")
++            {
++              Matrix pos (1, 4);
++              pos(0) = fw.new_x; pos(1) = fw.new_y;
++              pos(2) = fw.new_w; pos(3) = fw.new_h;
++              s_setting_position = true;
++              try
++                {
++                  fig.set ("position", pos);
++                }
++              catch (const execution_exception&)
++                { }
++              s_setting_position = false;
++            }
++        }
++      if (fw.dirty && fw.open)
++        {
++          try
++            {
++              draw_window (kv.first, fw);
++            }
++          catch (const execution_exception&)
++            {
++              fw.dirty = false;
++            }
++          catch (const interrupt_exception&)
++            {
++              // Escape while drawing: leave it to be drawn later.
++              octave_interrupt_state = 0;
++              break;
++            }
++        }
++    }
++}
++
+ class riscos_graphics_toolkit : public base_graphics_toolkit
+ {
+ public:
+ 
+   riscos_graphics_toolkit ()
+     : base_graphics_toolkit ("riscos")
+-  { }
++  {
++    if (riscos_wimp::active () && ! s_idle_added)
++      {
++        riscos_wimp::add_idle (idle_work);
++        s_idle_added = true;
++      }
++  }
+ 
+   ~riscos_graphics_toolkit () = default;
+ 
+   bool is_valid () const { return true; }
+ 
+-  // No desktop windows yet: figures exist and are drawn when asked for
+-  // (getframe, print).
+-  bool initialize (const graphics_object&) { return true; }
++  bool initialize (const graphics_object& go)
++  {
++    if (go.isa ("figure") && riscos_wimp::active ())
++      {
++        const figure::properties& fp
++          = dynamic_cast<const figure::properties&> (go.get_properties ());
++        double h = go.get_handle ().value ();
++        create_window (h, fp);
++        if (fp.is_visible ())
++          open_window (s_figs[h], true);
++      }
++    return true;
++  }
++
++  void redraw_figure (const graphics_object& go) const
++  {
++    double h = figure_of (go);
++    auto it = s_figs.find (h);
++    if (it != s_figs.end ())
++      draw_window (h, it->second);
++  }
+ 
+-  void redraw_figure (const graphics_object&) const { }
++  void show_figure (const graphics_object& go) const
++  {
++    double h = figure_of (go);
++    auto it = s_figs.find (h);
++    if (it != s_figs.end ())
++      {
++        open_window (it->second, true);
++        it->second.dirty = true;
++      }
++  }
+ 
+-  void show_figure (const graphics_object&) const { }
++  void update (const graphics_object& go, int id)
++  {
++    if (! go.isa ("figure"))
++      return;
++    double h = go.get_handle ().value ();
++    auto it = s_figs.find (h);
++    if (it == s_figs.end ())
++      return;
++    fig_window& fw = it->second;
++    const figure::properties& fp
++      = dynamic_cast<const figure::properties&> (go.get_properties ());
+ 
+-  void update (const graphics_object&, int) { }
++    if (id == base_properties::ID_VISIBLE)
++      {
++        if (fp.is_visible ())
++          {
++            open_window (fw, true);
++            fw.dirty = true;
++          }
++        else
++          close_window (fw);
++      }
++    else if (id == figure::properties::ID_NAME
++             || id == figure::properties::ID_NUMBERTITLE)
++      {
++        figure_title (fp, h, fw.title, sizeof (fw.title));
++        if (fw.open)
++          {
++            // Redraw the title bar: Wimp_ForceRedraw with 'TASK', 3.
++            _swix (Wimp_ForceRedraw, _INR (0, 2), fw.handle, 0x4B534154, 3);
++          }
++      }
++    else if (id == figure::properties::ID_POSITION && ! s_setting_position)
++      {
++        int area[4];
++        visible_area (fp, area);
++        int blk[10];
++        blk[0] = fw.handle;
++        _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
++        blk[1] = area[0]; blk[2] = area[1]; blk[3] = area[2]; blk[4] = area[3];
++        if (fw.open)
++          _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++        else
++          {
++            std::memcpy (fw.area, area, sizeof (area));
++            fw.have_area = true;
++          }
++        fw.dirty = true;
++      }
++  }
+ 
+-  void finalize (const graphics_object&) { }
++  void finalize (const graphics_object& go)
++  {
++    if (go.isa ("figure"))
++      destroy_window (go.get_handle ().value ());
++  }
+ 
+   void print_figure (const graphics_object&, const std::string& term,
+                      const std::string&, const std::string&) const
+@@ -220,21 +701,25 @@ public:
+     return r.get_pixels (w, h);
+   }
+ 
+-  Matrix get_canvas_size (const graphics_handle&) const
++  Matrix get_canvas_size (const graphics_handle& fh) const
+   {
+-    // Not used without windows; the figure's own size is drawn.
+-    return Matrix (1, 2, 0.0);
++    Matrix sz (1, 2, 0.0);
++    auto it = s_figs.find (fh.value ());
++    if (it != s_figs.end ())
++      {
++        sz(0) = it->second.drawn_w;
++        sz(1) = it->second.drawn_h;
++      }
++    return sz;
+   }
+ 
+-  // RISC OS desktop: 90 dots per inch (2 OS units per pixel at 180 per
+-  // inch in the usual modes).
++  // RISC OS desktop: 90 dots per inch in the usual modes.
+   double get_screen_resolution () const { return 90.0; }
+ 
+   Matrix get_screen_size () const
+   {
+     Matrix sz (1, 2, 0.0);
+     int xmax = 1919, ymax = 1079;
+-    // OS_ReadModeVariable -1 (current mode), 11 = XWindLimit, 12 = YWindLimit
+     _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 11, &xmax);
+     _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 12, &ymax);
+     sz(0) = xmax + 1;
+@@ -242,7 +727,14 @@ public:
+     return sz;
+   }
+ 
+-  void close () { }
++  void close ()
++  {
++    std::vector<double> hs;
++    for (auto& kv : s_figs)
++      hs.push_back (kv.first);
++    for (double h : hs)
++      destroy_window (h);
++  }
+ };
+ 
+ static bool toolkit_loaded = false;
+diff --git a/liboctave/util/cmd-edit.cc b/liboctave/util/cmd-edit.cc
+index 9417274..e2be6fc 100644
+--- a/liboctave/util/cmd-edit.cc
++++ b/liboctave/util/cmd-edit.cc
+@@ -33,6 +33,7 @@
+ #include <string>
+ 
+ #include "cmd-edit.h"
++#include "riscos-wimp.h"
+ #include "cmd-hist.h"
+ #include "file-ops.h"
+ #include "file-stat.h"
+@@ -1087,9 +1088,37 @@ command_editor::instance_ok ()
+   return retval;
+ }
+ 
++#if defined (__riscos__)
++
++// RISC OS desktop: lines come from the console window (riscos-wimp.cc).
++class riscos_command_editor : public default_command_editor
++{
++public:
++
++  riscos_command_editor () = default;
++
++  std::string do_readline (const std::string& prompt, bool& eof)
++  {
++    return riscos_wimp::read_line (prompt, eof);
++  }
++
++  int do_terminal_cols () { return riscos_wimp::columns (); }
++
++  void do_clear_screen (bool) { riscos_wimp::clear (); }
++};
++
++#endif
++
+ void
+ command_editor::make_command_editor ()
+ {
++#if defined (__riscos__)
++  if (riscos_wimp::active ())
++    {
++      s_instance = new riscos_command_editor ();
++      return;
++    }
++#endif
+ #if defined (USE_READLINE)
+   s_instance = new gnu_readline ();
+ #else
+@@ -1100,6 +1129,10 @@ command_editor::make_command_editor ()
+ void
+ command_editor::force_default_editor ()
+ {
++#if defined (__riscos__)
++  if (riscos_wimp::active ())
++    return;
++#endif
+   delete s_instance;
+   s_instance = new default_command_editor ();
+ }
+diff --git a/liboctave/util/module.mk b/liboctave/util/module.mk
+index e7e8d26..b54493a 100644
+--- a/liboctave/util/module.mk
++++ b/liboctave/util/module.mk
+@@ -4,6 +4,7 @@ UTIL_INC = \
+   %reldir%/byte-swap.h \
+   %reldir%/caseless-str.h \
+   %reldir%/cmd-edit.h \
++  %reldir%/riscos-wimp.h \
+   %reldir%/cmd-hist.h \
+   %reldir%/data-conv.h \
+   %reldir%/file-info.h \
+@@ -63,6 +64,7 @@ UTIL_C_SRC = \
+ UTIL_SRC = \
+   %reldir%/action-container.cc \
+   %reldir%/cmd-edit.cc \
++  %reldir%/riscos-wimp.cc \
+   %reldir%/cmd-hist.cc \
+   %reldir%/data-conv.cc \
+   %reldir%/f77-dummy-main.cc \
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+new file mode 100644
+index 0000000..b0a7948
+--- /dev/null
++++ b/liboctave/util/riscos-wimp.cc
+@@ -0,0 +1,1089 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++// RISC OS desktop front end, see riscos-wimp.h.
++//
++// Output: std::cout and std::cerr (all of Octave's output, warnings and
++// errors) write into the console.  File descriptors 1 and 2 go to a scrap
++// log, so stray C output can't write over the desktop.
++// Input: the console's input line; Return hands the line to Octave.
++// During a computation a ticker thread asks (every 0.2 s) Octave's signal
++// hook to poll the Wimp, so the desktop keeps redrawing and Escape
++// interrupts.  (Octave keeps SIGALRM for itself: async signals go to its
++// watcher thread.)
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include "riscos-wimp.h"
++
++#if defined (__riscos__)
++
++#include <atomic>
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <iostream>
++#include <map>
++#include <streambuf>
++#include <vector>
++
++#include <fcntl.h>
++#include <pthread.h>
++#include <unistd.h>
++
++#include <kernel.h>
++#include <swis.h>
++#include <unixlib/local.h>
++
++#include "quit.h"
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++OCTAVE_BEGIN_NAMESPACE(riscos_wimp)
++
++// ---------------------------------------------------------------------
++// State
++
++static bool s_active = false;
++static int s_task = 0;
++static int s_console = 0;           // console window handle
++static int s_font = 0;              // Corpus.Medium
++static int s_cw = 16;               // character width, OS units
++static int s_lh = 36;               // line height, OS units
++static int s_desc = 9;              // baseline above the line's bottom
++static const int s_margin = 8;
++static int s_xeig = 1, s_yeig = 1;
++
++static const std::size_t max_lines = 4000;
++static std::deque<std::string> s_lines;   // finished lines
++static std::string s_partial;             // the line being written
++static int s_shown_lines = -1;            // lines when last refreshed
++
++// input
++static bool s_reading = false;            // inside read_line
++static std::string s_input;
++static std::size_t s_cursor = 0;
++static bool s_line_ready = false;
++static std::vector<std::string> s_history;
++static std::size_t s_hist_pos = 0;
++static bool s_quit = false;
++static std::deque<std::string> s_pending_cmds;   // from drag and drop
++
++// output capture
++static std::string s_out_name;            // scrap log for fds 1 and 2
++static std::string s_utf8_pending;
++static bool s_out_dirty = false;
++static unsigned int s_last_refresh = 0;
++
++static std::map<int, window_handler> s_windows;
++static std::vector<std::function<void ()>> s_idle;
++
++// timer polls during computations
++static std::atomic<bool> s_poll_due{false};
++static void (*s_prev_hook) () = nullptr;
++static bool s_hook_installed = false;
++
++// Octave$WimpDebug: a log in <Wimp$ScrapDir>.OctaveDbg, closed after each
++// line so it can be read while Octave runs.
++static bool s_dbg = false;
++static int s_dbg_events = 0;
++
++static void
++dbg (const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
++
++static void
++dbg (const char *fmt, ...)
++{
++  if (! s_dbg)
++    return;
++  std::FILE *f = std::fopen ("/<Wimp$ScrapDir>/OctaveDbg", "a");
++  if (! f)
++    return;
++  va_list ap;
++  va_start (ap, fmt);
++  std::vfprintf (f, fmt, ap);
++  va_end (ap);
++  std::fputc ('\n', f);
++  std::fclose (f);
++}
++
++alignas (4) static char s_menu_block[28 + 24 * 3];
++static int s_menu_x = 0;
++
++// Interrupt the running computation, as Ctrl-C does elsewhere.
++static void
++interrupt ()
++{
++  octave_interrupt_state = 1;
++  octave_signal_caught = true;
++}
++static char s_title[] = "Octave";
++
++static void read_output ();
++static void console_refresh (bool scroll_to_end);
++
++// ---------------------------------------------------------------------
++// Small helpers
++
++static int
++swi_r0 (int swi, _kernel_swi_regs& r)
++{
++  if (_kernel_swi (swi, &r, &r))
++    return -1;
++  return r.r[0];
++}
++
++static void
++read_eigs ()
++{
++  int v = 1;
++  _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 4, &v);
++  s_xeig = v;
++  _swix (OS_ReadModeVariable, _INR (0, 1) | _OUT (2), -1, 5, &v);
++  s_yeig = v;
++}
++
++int x_os_per_pixel () { return 1 << s_xeig; }
++int y_os_per_pixel () { return 1 << s_yeig; }
++
++// Latin-1 for Corpus: decode UTF-8, anything outside Latin-1 becomes '?'.
++static void
++append_text (const char *p, std::size_t n)
++{
++  std::string bytes = s_utf8_pending;
++  bytes.append (p, n);
++  s_utf8_pending.clear ();
++
++  for (std::size_t i = 0; i < bytes.size (); i++)
++    {
++      unsigned char c = bytes[i];
++      unsigned int cp = c;
++
++      if (c >= 0x80)
++        {
++          int len = (c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1);
++          if (len == 1)
++            cp = '?';
++          else if (i + len > bytes.size ())
++            {
++              s_utf8_pending = bytes.substr (i);   // finish it next time
++              break;
++            }
++          else
++            {
++              cp = c & (0x3F >> (len - 1));
++              for (int k = 1; k < len; k++)
++                cp = (cp << 6) | (static_cast<unsigned char> (bytes[i + k]) & 0x3F);
++              i += len - 1;
++              if (cp > 0xFF)
++                cp = '?';
++            }
++        }
++
++      if (cp == '\n')
++        {
++          s_lines.push_back (s_partial);
++          s_partial.clear ();
++          if (s_lines.size () > max_lines)
++            s_lines.pop_front ();
++        }
++      else if (cp == '\r')
++        ;
++      else if (cp == '\t')
++        s_partial.append (8 - s_partial.size () % 8, ' ');
++      else if (cp == '\b')
++        {
++          if (! s_partial.empty ())
++            s_partial.pop_back ();
++        }
++      else if (cp >= 32 || cp >= 0xA0)
++        s_partial.push_back (static_cast<char> (cp));
++    }
++}
++
++// ---------------------------------------------------------------------
++// Console window
++
++static int
++total_lines ()
++{
++  return static_cast<int> (s_lines.size ()) + 1;   // + the current line
++}
++
++static std::string
++line_text (int i)
++{
++  if (i < static_cast<int> (s_lines.size ()))
++    return s_lines[i];
++  std::string s = s_partial;
++  if (s_reading)
++    s += s_input;
++  return s;
++}
++
++void
++clear ()
++{
++  if (! s_active)
++    return;
++  read_output ();
++  s_lines.clear ();
++  s_partial.clear ();
++  s_shown_lines = -1;
++  _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -0x10000000, 4096, 0);
++  console_refresh (true);
++}
++
++int
++columns ()
++{
++  if (! s_active)
++    return 80;
++  int blk[9];
++  blk[0] = s_console;
++  if (_swix (Wimp_GetWindowState, _INR (1, 2), blk, 0))
++    return 80;
++  int c = (blk[3] - blk[1] - 2 * s_margin) / s_cw;
++  return c < 20 ? 20 : c;
++}
++
++static void
++console_redraw (int *block)
++{
++  _kernel_swi_regs r;
++  r.r[1] = reinterpret_cast<int> (block);
++  _kernel_oserror *re = _kernel_swi (Wimp_RedrawWindow, &r, &r);
++  int more = re ? 0 : r.r[0];
++  dbg ("console_redraw: window %d, more %d%s%s", block[0], more,
++       re ? ", error: " : "", re ? re->errmess : "");
++
++  int n = total_lines ();
++  // R0 is non-zero (TRUE, i.e. -1) while there are rectangles to draw
++  while (more != 0)
++    {
++      int ox = block[1] - block[5];        // work area origin on screen
++      int oy = block[4] - block[6];
++      int clip_y0 = block[8], clip_y1 = block[10];
++
++      // lines are numbered from the top; line i spans work y
++      // -(i+1)*lh .. -i*lh
++      int first = (oy - clip_y1) / s_lh - 1;
++      int last = (oy - clip_y0) / s_lh + 1;
++      if (first < 0)
++        first = 0;
++      if (last > n - 1)
++        last = n - 1;
++
++      if (s_font)
++        _swix (ColourTrans_SetFontColours, _INR (0, 3), s_font,
++               0xFFFFFF00, 0x00000000, 14);
++      else
++        _swix (Wimp_TextOp, _INR (0, 2), 0, 0x00000000, 0xFFFFFF00);
++      dbg ("redraw: clip y %d..%d, origin %d,%d, lines %d..%d of %d",
++           clip_y0, clip_y1, ox, oy, first, last, n);
++      for (int i = first; i <= last; i++)
++        {
++          std::string t = line_text (i);
++          if (t.empty ())
++            continue;
++          int y = oy - (i + 1) * s_lh + s_desc;
++          _kernel_oserror *e = nullptr;
++          if (s_font)
++            e = _swix (Font_Paint, _INR (0, 4), s_font, t.c_str (), 0x110,
++                       ox + s_margin, y);
++          if (! s_font || e)
++            {
++              if (e)
++                dbg ("Font_Paint: %s", e->errmess);
++              // the desktop font instead
++              _swix (Wimp_TextOp, _INR (0, 5), 2, t.c_str (), -1, -1,
++                     ox + s_margin, y);
++            }
++        }
++
++      r.r[1] = reinterpret_cast<int> (block);
++      more = _kernel_swi (Wimp_GetRectangle, &r, &r) ? 0 : r.r[0];
++    }
++}
++
++// Extent, scroll to the end, caret.
++
++static void
++console_refresh (bool scroll_to_end)
++{
++  if (! s_active)
++    return;
++
++  int n = total_lines ();
++  int blk[10];
++  blk[0] = s_console;
++  _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
++  int vis_h = blk[4] - blk[2];
++  int height = n * s_lh + 2 * s_margin;
++  if (height < vis_h)
++    height = vis_h;
++
++  // The extent can't leave the visible area outside it (PRM
++  // Wimp_SetExtent): grow it before scrolling, shrink it after.
++  static int s_ext_h = 0;
++  bool shrink = height < s_ext_h;
++  if (n != s_shown_lines && ! shrink)
++    {
++      int ext[4] = { 0, -height, 4096, 0 };
++      _swix (Wimp_SetExtent, _INR (0, 1), s_console, ext);
++      s_ext_h = height;
++    }
++
++  // Redraw what changed: from the last line shown before to the end.
++  int from = (s_shown_lines < 1 ? 0 : s_shown_lines - 1);
++  if (from > n - 1)
++    from = 0;
++  _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -height - s_lh,
++         4096, -from * s_lh);
++  s_shown_lines = n;
++
++  if (scroll_to_end && (blk[8] & (1 << 16)))   // window open
++    {
++      blk[6] = -(height - vis_h);              // scroll y
++      _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++    }
++  else if (shrink && (blk[8] & (1 << 16)) && blk[6] < -(height - vis_h))
++    {
++      blk[6] = -(height - vis_h);
++      _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++    }
++  if (shrink)
++    {
++      int ext[4] = { 0, -height, 4096, 0 };
++      _swix (Wimp_SetExtent, _INR (0, 1), s_console, ext);
++      s_ext_h = height;
++    }
++
++  if (s_reading)
++    {
++      int col = static_cast<int> (s_partial.size () + s_cursor);
++      int x = s_margin + col * s_cw;
++      int y = -n * s_lh + s_desc - s_desc;
++      _swix (Wimp_SetCaretPosition, _INR (0, 5), s_console, -1, x, y,
++             s_lh, -1);
++    }
++}
++
++static unsigned int
++monotonic ()
++{
++  unsigned int t = 0;
++  _swix (OS_ReadMonotonicTime, _OUT (0), &t);
++  return t;
++}
++
++// Show output that has arrived since the last refresh.
++static void
++read_output ()
++{
++  std::cout.flush ();
++  std::cerr.flush ();
++  if (s_out_dirty)
++    {
++      s_out_dirty = false;
++      s_last_refresh = monotonic ();
++      console_refresh (true);
++    }
++}
++
++// std::cout and std::cerr write here.
++class console_buf : public std::streambuf
++{
++protected:
++
++  int overflow (int c)
++  {
++    if (c != traits_type::eof ())
++      {
++        char ch = static_cast<char> (c);
++        append_text (&ch, 1);
++        s_out_dirty = true;
++      }
++    return c == traits_type::eof () ? 0 : c;
++  }
++
++  std::streamsize xsputn (const char *p, std::streamsize n)
++  {
++    append_text (p, static_cast<std::size_t> (n));
++    s_out_dirty = true;
++    return n;
++  }
++
++  // At most 10 refreshes a second while output streams in.
++  int sync ()
++  {
++    if (s_out_dirty && s_active && monotonic () - s_last_refresh >= 10)
++      {
++        s_out_dirty = false;
++        s_last_refresh = monotonic ();
++        console_refresh (true);
++      }
++    return 0;
++  }
++};
++
++static console_buf s_console_buf;
++
++static void
++open_console ()
++{
++  int blk[10];
++  blk[0] = s_console;
++  _swix (Wimp_GetWindowState, _INR (1, 2), blk, 0);
++  blk[7] = -1;                                 // to the front
++  _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++  console_refresh (true);
++}
++
++static void
++create_console ()
++{
++  int w = 1280, h = 900;
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[0] = 200; def[1] = 200; def[2] = 200 + w; def[3] = 200 + h;
++  def[4] = 0; def[5] = 0; def[6] = -1;
++  def[7] = 0xFF000002;                         // all furniture, moveable
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 0;   // work area white
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -h; def[12] = 4096; def[13] = 0;   // extent
++  def[14] = 0x0000013D;                        // title: indirected text
++  def[15] = 10 << 12;                          // click/drag
++  def[16] = 1;                                 // Wimp sprite area
++  def[17] = (32 << 16) | 400;                  // min height, width
++  def[18] = reinterpret_cast<int> (s_title);
++  def[19] = -1;
++  def[20] = sizeof (s_title);
++  def[21] = 0;                                 // no icons
++
++  _swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &s_console);
++}
++
++static void
++create_iconbar_icon ()
++{
++  int blk[9];
++  blk[0] = -1;                                 // right of the icon bar
++  blk[1] = 0; blk[2] = 0; blk[3] = 68; blk[4] = 68;
++  blk[5] = 0x0000301A;                         // sprite, centred, click
++  std::memset (&blk[6], 0, 12);
++  std::strncpy (reinterpret_cast<char *> (&blk[6]), "!octave", 12);
++  _swix (Wimp_CreateIcon, _IN (1), blk);
++}
++
++static void
++make_menu ()
++{
++  std::memset (s_menu_block, 0, sizeof (s_menu_block));
++  std::strncpy (s_menu_block, "Octave", 12);
++  s_menu_block[12] = 7; s_menu_block[13] = 2;
++  s_menu_block[14] = 7; s_menu_block[15] = 0;
++  int *hdr = reinterpret_cast<int *> (s_menu_block + 16);
++  hdr[0] = 10 * 16; hdr[1] = 44; hdr[2] = 0;
++
++  const char *items[3] = { "Console", "Clear", "Quit" };
++  for (int k = 0; k < 3; k++)
++    {
++      int *it = reinterpret_cast<int *> (s_menu_block + 28 + 24 * k);
++      it[0] = (k == 2 ? 0x80 : 0);             // last item
++      it[1] = -1;                              // no submenu
++      it[2] = 0x07000021;                      // text, filled, black on white
++      std::strncpy (reinterpret_cast<char *> (&it[3]), items[k], 12);
++    }
++}
++
++// ---------------------------------------------------------------------
++// Keys
++
++static void
++set_input (const std::string& s)
++{
++  s_input = s;
++  s_cursor = s_input.size ();
++}
++
++static void
++key_pressed (int key)
++{
++  bool handled = true;
++
++  if (key == 27)                               // Escape
++    {
++      if (s_reading)
++        set_input ("");
++      else
++        interrupt ();                          // stop the computation
++    }
++  else if (key == 13)                          // Return
++    {
++      if (s_reading)
++        s_line_ready = true;
++    }
++  else if (key == 8 || key == 127)             // Backspace, Delete
++    {
++      if (s_cursor > 0)
++        {
++          s_input.erase (s_cursor - 1, 1);
++          s_cursor--;
++        }
++    }
++  else if (key == 0x18C)                       // Left
++    {
++      if (s_cursor > 0)
++        s_cursor--;
++    }
++  else if (key == 0x18D)                       // Right
++    {
++      if (s_cursor < s_input.size ())
++        s_cursor++;
++    }
++  else if (key == 0x18F)                       // Up: history back
++    {
++      if (s_hist_pos > 0)
++        set_input (s_history[--s_hist_pos]);
++    }
++  else if (key == 0x18E)                       // Down: history forward
++    {
++      if (s_hist_pos + 1 < s_history.size ())
++        set_input (s_history[++s_hist_pos]);
++      else
++        {
++          s_hist_pos = s_history.size ();
++          set_input ("");
++        }
++    }
++  else if (key == 0x1E || key == 0x1AC)        // Home, Ctrl-Left
++    s_cursor = 0;
++  else if (key == 0x18B || key == 0x1AD)       // End (Copy), Ctrl-Right
++    s_cursor = s_input.size ();
++  else if (key == 21)                          // Ctrl-U: clear the line
++    set_input ("");
++  else if ((key >= 32 && key < 127) || (key >= 160 && key < 256))
++    {
++      s_input.insert (s_cursor, 1, static_cast<char> (key));
++      s_cursor++;
++    }
++  else
++    handled = false;
++
++  if (handled)
++    {
++      // the current line is the last one
++      int n = total_lines ();
++      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -n * s_lh - s_lh,
++             4096, -(n - 1) * s_lh);
++      console_refresh (true);
++    }
++  else
++    _swix (Wimp_ProcessKey, _IN (0), key);
++}
++
++// ---------------------------------------------------------------------
++// Drag and drop: a folder -> cd, a .m file -> run, anything else -> its
++// name at the cursor.
++
++static std::string
++quoted (const std::string& path)
++{
++  std::string q = "'";
++  for (char c : path)
++    {
++      q += c;
++      if (c == '\'')
++        q += '\'';
++    }
++  return q + "'";
++}
++
++static void
++run_command (const std::string& cmd)
++{
++  if (s_reading)
++    {
++      set_input (cmd);
++      s_line_ready = true;
++    }
++  else
++    s_pending_cmds.push_back (cmd);
++}
++
++static void
++data_load (int *blk)
++{
++  const char *ro = reinterpret_cast<const char *> (&blk[11]);
++  int type = blk[10];
++
++  char buf[1024];
++  if (! __unixify_std (ro, buf, sizeof (buf), type))
++    return;
++  std::string path (buf);
++
++  // Message_DataLoadAck to the sender
++  blk[3] = blk[2];                             // your_ref = my_ref
++  blk[4] = 4;
++  _swix (Wimp_SendMessage, _INR (0, 2), 17, blk, blk[1]);
++
++  if (type == 0x1000 || type == 0x2000)        // folder, application
++    run_command ("cd " + quoted (path));
++  else if (path.size () > 2 && path.compare (path.size () - 2, 2, ".m") == 0)
++    run_command ("run (" + quoted (path) + ")");
++  else if (s_reading)
++    {
++      std::string q = quoted (path);
++      s_input.insert (s_cursor, q);
++      s_cursor += q.size ();
++      console_refresh (true);
++      int n = total_lines ();
++      _swix (Wimp_ForceRedraw, _INR (0, 4), s_console, 0, -n * s_lh - s_lh,
++             4096, -(n - 1) * s_lh);
++    }
++
++  open_console ();
++}
++
++// ---------------------------------------------------------------------
++// Polling
++
++// One Wimp_Poll.  Returns the reason.
++static int
++poll_once (bool block_wait)
++{
++  read_output ();
++
++  static int blk[64];
++  _kernel_swi_regs r;
++  r.r[0] = (block_wait ? 1 : 0);               // nulls only when not waiting
++  r.r[1] = reinterpret_cast<int> (blk);
++  int reason = swi_r0 (Wimp_Poll, r);
++  if (s_dbg && s_dbg_events < 300 && reason != 0)
++    {
++      s_dbg_events++;
++      dbg ("poll %d: reason %d, word0 %d (console %d)", s_dbg_events, reason,
++           blk[0], s_console);
++    }
++
++  switch (reason)
++    {
++    case 1:                                    // Redraw_Window_Request
++    case 2:                                    // Open_Window_Request
++    case 3:                                    // Close_Window_Request
++      {
++        int w = blk[0];
++        if (w == s_console)
++          {
++            if (reason == 1)
++              console_redraw (blk);
++            else if (reason == 2)
++              {
++                _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++                console_refresh (false);
++              }
++            else
++              s_quit = true;                   // closing the console quits
++          }
++        else
++          {
++            auto it = s_windows.find (w);
++            if (it == s_windows.end () || ! it->second (reason, blk))
++              {
++                if (reason == 1)
++                  {
++                    // Nobody draws it: an empty redraw loop, or the Wimp
++                    // asks again for ever.
++                    _kernel_swi_regs r;
++                    r.r[1] = reinterpret_cast<int> (blk);
++                    int more = _kernel_swi (Wimp_RedrawWindow, &r, &r)
++                               ? 0 : r.r[0];
++                    while (more != 0)
++                      {
++                        r.r[1] = reinterpret_cast<int> (blk);
++                        more = _kernel_swi (Wimp_GetRectangle, &r, &r)
++                               ? 0 : r.r[0];
++                      }
++                  }
++                else if (reason == 2)
++                  _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++                else if (reason == 3)
++                  _swix (Wimp_CloseWindow, _IN (1), blk);
++              }
++          }
++      }
++      break;
++
++    case 6:                                    // Mouse_Click
++      {
++        int w = blk[3];
++        if (w == -2)                           // icon bar
++          {
++            if (blk[2] & 2)
++              {
++                s_menu_x = blk[0] - 64;
++                _swix (Wimp_CreateMenu, _INR (1, 3), s_menu_block,
++                       s_menu_x, 96 + 3 * 44);
++              }
++            else
++              open_console ();
++          }
++        else if (w == s_console)
++          console_refresh (false);             // puts the caret back
++        else
++          {
++            auto it = s_windows.find (w);
++            if (it != s_windows.end ())
++              it->second (reason, blk);
++          }
++      }
++      break;
++
++    case 8:                                    // Key_Pressed
++      if (blk[0] == s_console)
++        key_pressed (blk[6]);
++      else
++        {
++          auto it = s_windows.find (blk[0]);
++          if (it == s_windows.end () || ! it->second (reason, blk))
++            _swix (Wimp_ProcessKey, _IN (0), blk[6]);
++        }
++      break;
++
++    case 9:                                    // Menu_Selection
++      {
++        int item = blk[0];
++        int buttons = 0;
++        int ptr[5];
++        _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++        buttons = ptr[2];
++        if (item == 0)
++          open_console ();
++        else if (item == 1)
++          clear ();
++        else if (item == 2)
++          s_quit = true;
++        if ((buttons & 1) && item != 2)        // Adjust keeps the menu open
++          _swix (Wimp_CreateMenu, _INR (1, 3), s_menu_block, s_menu_x,
++                 96 + 3 * 44);
++      }
++      break;
++
++    case 17:                                   // User_Message
++    case 18:                                   // User_Message_Recorded
++      if (blk[4] == 0)                         // Message_Quit
++        s_quit = true;
++      else if (blk[4] == 3                     // Message_DataLoad
++               && (blk[5] == s_console || blk[5] == -2))
++        data_load (blk);
++      break;
++
++    default:
++      break;
++    }
++
++  if (s_quit && ! s_reading)
++    interrupt ();                              // stop what's running
++
++  return reason;
++}
++
++void
++poll_now ()
++{
++  if (! s_active)
++    return;
++
++  // Until the Wimp has nothing more for us (null event), at most a few.
++  for (int k = 0; k < 32; k++)
++    if (poll_once (false) == 0)
++      break;
++}
++
++static void
++signal_hook ()
++{
++  if (s_poll_due.exchange (false))
++    poll_now ();
++
++  if (s_prev_hook)
++    s_prev_hook ();
++}
++
++// Ticker: every 0.2 s while a command runs, ask for a poll at Octave's next
++// interrupt check (octave_quit).  It only touches atomics.
++static std::atomic<bool> s_computing{false};
++static std::atomic<bool> s_ticker_stop{false};
++static pthread_t s_ticker;
++static bool s_ticker_running = false;
++
++static void *
++ticker (void *)
++{
++  while (! s_ticker_stop)
++    {
++      usleep (200000);
++      if (s_computing)
++        {
++          s_poll_due = true;
++          octave_signal_caught = true;
++        }
++    }
++  return nullptr;
++}
++
++static void
++set_timer (bool on)
++{
++  s_computing = on;
++}
++
++std::string
++read_line (const std::string& prompt, bool& eof)
++{
++  eof = false;
++  dbg ("read_line: %d lines, partial %d chars", total_lines (),
++       static_cast<int> (s_partial.size ()));
++
++  if (! s_hook_installed)
++    {
++      // The interpreter has set its own hook by now; chain to it.
++      s_prev_hook = octave_signal_hook;
++      octave_signal_hook = signal_hook;
++
++      const char *t = std::getenv ("Octave$WimpTimer");
++      if (! t || std::string (t) != "0")
++        {
++          if (pthread_create (&s_ticker, nullptr, ticker, nullptr) == 0)
++            s_ticker_running = true;
++        }
++
++      s_hook_installed = true;
++    }
++
++  set_timer (false);
++
++  read_output ();
++  s_partial += prompt;
++  s_reading = true;
++  s_line_ready = false;
++  s_hist_pos = s_history.size ();
++  console_refresh (true);
++
++  for (auto& f : s_idle)
++    f ();
++
++  if (! s_pending_cmds.empty ())
++    {
++      set_input (s_pending_cmds.front ());
++      s_pending_cmds.pop_front ();
++      s_line_ready = true;
++    }
++
++  while (! s_line_ready && ! s_quit)
++    {
++      poll_once (true);
++      for (auto& f : s_idle)
++        f ();
++    }
++
++  std::string line = s_input;
++  s_reading = false;
++
++  if (s_quit)
++    {
++      // Octave doesn't stop at end of input when interactive: ask it.
++      s_quit = false;
++      line = "exit";
++      s_lines.push_back (s_partial + line);
++      s_partial.clear ();
++    }
++  else
++    {
++      s_lines.push_back (s_partial + s_input);
++      s_partial.clear ();
++      if (! line.empty ()
++          && (s_history.empty () || s_history.back () != line))
++        s_history.push_back (line);
++    }
++
++  s_input.clear ();
++  s_cursor = 0;
++  console_refresh (true);
++
++  set_timer (true);
++
++  return line;
++}
++
++void
++add_window (int handle, const window_handler& h)
++{
++  s_windows[handle] = h;
++}
++
++void
++remove_window (int handle)
++{
++  s_windows.erase (handle);
++}
++
++void
++add_idle (const std::function<void ()>& f)
++{
++  s_idle.push_back (f);
++}
++
++bool
++active ()
++{
++  return s_active;
++}
++
++static void
++close_down ()
++{
++  if (! s_active)
++    return;
++  s_active = false;
++  set_timer (false);
++  dbg ("close_down");
++  if (s_ticker_running)
++    {
++      s_ticker_stop = true;
++      pthread_join (s_ticker, nullptr);
++      s_ticker_running = false;
++    }
++  dbg ("ticker stopped");
++  if (s_font)
++    _swix (Font_LoseFont, _IN (0), s_font);
++  _swix (Wimp_CloseDown, _INR (0, 1), s_task, 0x4B534154);
++  std::fflush (stdout);
++  std::fflush (stderr);
++}
++
++bool
++start (const std::string& name)
++{
++  if (s_active)
++    return true;
++
++  // A TaskWindow is already the program's task.
++  int tw = 0;
++  if (! _swix (TaskWindow_TaskInfo, _IN (0) | _OUT (0), 0, &tw) && tw)
++    return false;
++
++  static std::string task_name = name;
++  int version = 0;
++  // With R0 >= 300 a null R3 means no messages but Quit (PRM
++  // Wimp_Initialise): list the ones we want, Quit is always delivered.
++  static const int messages[] = { 3 /* DataLoad */, 0 };
++  if (_swix (Wimp_Initialise, _INR (0, 3) | _OUTR (0, 1), 380, 0x4B534154,
++             task_name.c_str (), messages, &version, &s_task))
++    return false;
++
++  read_eigs ();
++
++  {
++    const char *d = std::getenv ("Octave$WimpDebug");
++    if (d && *d && *d != '0')
++      {
++        std::remove ("/<Wimp$ScrapDir>/OctaveDbg");
++        s_dbg = true;
++      }
++  }
++
++  _kernel_oserror *fe = _swix (Font_FindFont, _INR (1, 5) | _OUT (0),
++                               "Corpus.Medium", 12 * 16, 12 * 16, 0, 0,
++                               &s_font);
++  if (fe)
++    {
++      dbg ("Font_FindFont: %s", fe->errmess);
++      s_font = 0;
++    }
++  if (s_font)
++    {
++      int x = 0;
++      // width of 10 characters in millipoints (400 per OS unit)
++      _swix (Font_ScanString, _INR (0, 4) | _OUT (3), s_font, "MMMMMMMMMM",
++             0x100, 0x7FFFFFFF, 0x7FFFFFFF, &x);
++      if (x > 0)
++        s_cw = (x / 400 + 5) / 10;
++      dbg ("font %d, 10 chars %d millipoints, width %d OS units", s_font, x, s_cw);
++    }
++
++  create_console ();
++  create_iconbar_icon ();
++  make_menu ();
++
++  // Octave's output into the console; C output (fds 1 and 2) to a log.
++  std::cout.flush ();
++  std::cerr.flush ();
++  std::cout.rdbuf (&s_console_buf);
++  std::cerr.rdbuf (&s_console_buf);
++  s_out_name = "/<Wimp$ScrapDir>/OctaveLog";
++  int wfd = open (s_out_name.c_str (), O_WRONLY | O_CREAT | O_TRUNC, 0666);
++  if (wfd >= 0)
++    {
++      std::fflush (stdout);
++      std::fflush (stderr);
++      dup2 (wfd, 1);
++      dup2 (wfd, 2);
++      close (wfd);
++    }
++
++  s_active = true;
++  std::atexit (close_down);
++
++  open_console ();
++  return true;
++}
++
++OCTAVE_END_NAMESPACE(riscos_wimp)
++
++OCTAVE_END_NAMESPACE(octave)
++
++#else
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++OCTAVE_BEGIN_NAMESPACE(riscos_wimp)
++bool start (const std::string&) { return false; }
++bool active () { return false; }
++std::string read_line (const std::string&, bool& eof) { eof = true; return ""; }
++void clear () { }
++int columns () { return 80; }
++void poll_now () { }
++void add_window (int, const window_handler&) { }
++void remove_window (int) { }
++void add_idle (const std::function<void ()>&) { }
++int x_os_per_pixel () { return 2; }
++int y_os_per_pixel () { return 2; }
++OCTAVE_END_NAMESPACE(riscos_wimp)
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+new file mode 100644
+index 0000000..af6972b
+--- /dev/null
++++ b/liboctave/util/riscos-wimp.h
+@@ -0,0 +1,79 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++// RISC OS desktop front end: Octave as a Wimp task with a console window
++// (output, an input line with history) and an icon bar icon.  Other parts
++// (the riscos graphics toolkit's figure windows) hook their windows in.
++
++#if ! defined (octave_riscos_wimp_h)
++#define octave_riscos_wimp_h 1
++
++#include "octave-config.h"
++
++#include <functional>
++#include <string>
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++OCTAVE_BEGIN_NAMESPACE(riscos_wimp)
++
++// Start the Wimp task (Wimp_Initialise, console, icon bar).  Returns
++// false (and leaves things as they were) if it can't, e.g. in a TaskWindow.
++extern OCTAVE_API bool start (const std::string& name);
++
++// True once start() succeeded.
++extern OCTAVE_API bool active ();
++
++// Read a command line in the console window, polling the Wimp meanwhile.
++extern OCTAVE_API std::string read_line (const std::string& prompt, bool& eof);
++
++// Clear the console (clc).
++extern OCTAVE_API void clear ();
++
++// Columns of the console window (for Octave's output width).
++extern OCTAVE_API int columns ();
++
++// Deal with waiting Wimp events now, without blocking (safe in the middle
++// of a computation: only redraws, window moves and key buffering).
++extern OCTAVE_API void poll_now ();
++
++// A window handler gets the Wimp_Poll reason and block; it returns true if
++// it dealt with the event.  Window events go to the handler for the window
++// in the block.
++typedef std::function<bool (int reason, int *block)> window_handler;
++
++extern OCTAVE_API void add_window (int handle, const window_handler& h);
++extern OCTAVE_API void remove_window (int handle);
++
++// Work to do between commands (in read_line, after each event), where the
++// interpreter may be called: draw figures, close figures.
++extern OCTAVE_API void add_idle (const std::function<void ()>& f);
++
++// OS units per pixel (from the screen mode's eigen factors).
++extern OCTAVE_API int x_os_per_pixel ();
++extern OCTAVE_API int y_os_per_pixel ();
++
++OCTAVE_END_NAMESPACE(riscos_wimp)
++
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/src/main-cli.cc b/src/main-cli.cc
+index 0b70f8a..ab0d0d9 100644
+--- a/src/main-cli.cc
++++ b/src/main-cli.cc
+@@ -41,6 +41,10 @@
+ #endif
+ 
+ #include "liboctave-build-info.h"
++#if defined (__riscos)
++#  include <vector>
++#  include "riscos-wimp.h"
++#endif
+ 
+ #include "liboctinterp-build-info.h"
+ 
+@@ -196,6 +200,19 @@ main (int argc, char **argv)
+ 
+ #if defined (__riscos)
+   riscos_use_cores ();
++
++  // From !Octave's !Run: a desktop task with its own console window.
++  // Octave can't tell it is interactive (no terminal), so say so.
++  std::vector<char *> riscos_argv (argv, argv + argc);
++  static char riscos_interactive[] = "--interactive";
++  if (std::getenv ("Octave$Wimp")
++      && octave::riscos_wimp::start ("Octave"))
++    {
++      riscos_argv.insert (riscos_argv.begin () + 1, riscos_interactive);
++      argc = static_cast<int> (riscos_argv.size ());
++      riscos_argv.push_back (nullptr);
++      argv = riscos_argv.data ();
++    }
+ #endif
+ 
+   octave::sys::env::set_program_name (argv[0]);
+-- 
+2.43.0
+

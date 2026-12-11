@@ -1,0 +1,52 @@
+From 803038caee172e3093e4b7abc96cb4673c1e8fdf Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:18:56 +0200
+Subject: [PATCH 2/3] RISC OS: get_num_procs not cached (MWC opt-in can come
+ later); sysconf via volatile pointer
+---
+ driver/others/memory.c | 22 ++++++++++++++--------
+ 1 file changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/driver/others/memory.c b/driver/others/memory.c
+index 76c2d8f..c3043cd 100644
+--- a/driver/others/memory.c
++++ b/driver/others/memory.c
+@@ -334,10 +334,13 @@ int get_num_procs(void) {
+    the program opted in), else 1, so OpenBLAS stays single-threaded on a
+    single core rather than time-slicing threads on core 0. */
+ int get_num_procs(void) {
+-  static int nums = 0;
+-  if (!nums) nums = sysconf(_SC_NPROCESSORS_ONLN);
+-  if (nums < 1) nums = 1;
+-  return nums;
++  /* Not cached: the answer changes when the program opts in to MWC
++     (pthread_mwc_default_np), which may be after OpenBLAS starts.
++     Called through a volatile pointer: UnixLib declares sysconf
++     __attribute__((const)), so GCC could otherwise reuse an old answer. */
++  long (*volatile sc)(int) = sysconf;
++  long nums = sc(_SC_NPROCESSORS_ONLN);
++  return nums < 1 ? 1 : (int) nums;
+ }
+ #endif
+ 
+@@ -1925,10 +1928,13 @@ int get_num_procs(void) {
+    the program opted in), else 1, so OpenBLAS stays single-threaded on a
+    single core rather than time-slicing threads on core 0. */
+ int get_num_procs(void) {
+-  static int nums = 0;
+-  if (!nums) nums = sysconf(_SC_NPROCESSORS_ONLN);
+-  if (nums < 1) nums = 1;
+-  return nums;
++  /* Not cached: the answer changes when the program opts in to MWC
++     (pthread_mwc_default_np), which may be after OpenBLAS starts.
++     Called through a volatile pointer: UnixLib declares sysconf
++     __attribute__((const)), so GCC could otherwise reuse an old answer. */
++  long (*volatile sc)(int) = sysconf;
++  long nums = sc(_SC_NPROCESSORS_ONLN);
++  return nums < 1 ? 1 : (int) nums;
+ }
+ #endif
+ 
+-- 
+2.43.0
+

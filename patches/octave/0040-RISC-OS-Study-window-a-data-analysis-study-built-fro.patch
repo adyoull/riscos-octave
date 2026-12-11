@@ -1,0 +1,2822 @@
+From b58ba1f48d8966de3e91c2e481dd26db0b0ae9ae Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 01:39:52 +0200
+Subject: [PATCH 40/44] RISC OS: Study window, a data-analysis study built from
+ menus
+
+A study is a folder with its data and one script, NAME.m, a %% section
+per step.  The Study window (libinterp/corefcn/riscos-study.cc) lists
+the workspace's datasets (structures of columns) and the study's steps;
+menus on a dataset, column or step import, clean, summarise, plot, fit,
+average, find cycles, correlate, filter, add columns, rename, delete,
+add notes.  Each step runs at the prompt and, when it printed no error,
+is added to the script; changes to a figure a step made join that
+step's section, so publish (Report) and Run all replay it whole.
+
+New m files in scripts/riscos: study_import, study_summary,
+study_spectrum (with tests).
+
+Also: start-up layout (Files, console, Study); Study button and icon
+bar Study/User guide entries; text windows with toolbars, a selected
+line, heading/dim styles, file drops; figure menu Title, X label,
+Y label, Legend; Workspace plots and History "Add to study" through a
+step runner; queued commands no longer replace each other; steps are
+judged by the errors printed (functions that catch their own errors
+set the last error message too).
+---
+ libinterp/corefcn/module.mk         |    4 +-
+ libinterp/corefcn/riscos-desktop.cc |   62 +-
+ libinterp/corefcn/riscos-study.cc   | 1635 +++++++++++++++++++++++++++
+ libinterp/corefcn/riscos-study.h    |   68 ++
+ libinterp/corefcn/riscos-toolkit.cc |   88 +-
+ liboctave/util/riscos-wimp.cc       |  170 ++-
+ liboctave/util/riscos-wimp.h        |   23 +
+ scripts/module.mk                   |    1 +
+ scripts/riscos/module.mk            |   16 +
+ scripts/riscos/study_import.m       |  139 +++
+ scripts/riscos/study_spectrum.m     |   93 ++
+ scripts/riscos/study_summary.m      |  125 ++
+ 12 files changed, 2388 insertions(+), 36 deletions(-)
+ create mode 100644 libinterp/corefcn/riscos-study.cc
+ create mode 100644 libinterp/corefcn/riscos-study.h
+ create mode 100644 scripts/riscos/module.mk
+ create mode 100644 scripts/riscos/study_import.m
+ create mode 100644 scripts/riscos/study_spectrum.m
+ create mode 100644 scripts/riscos/study_summary.m
+
+diff --git a/libinterp/corefcn/module.mk b/libinterp/corefcn/module.mk
+index 71d3b6c..e41ab37 100644
+--- a/libinterp/corefcn/module.mk
++++ b/libinterp/corefcn/module.mk
+@@ -107,7 +107,8 @@ NOINSTALL_COREFCN_INC = \
+   %reldir%/mex-private.h \
+   %reldir%/oct-hdf5.h \
+   %reldir%/oct-opengl.h \
+-  %reldir%/riscos-gl.h
++  %reldir%/riscos-gl.h \
++  %reldir%/riscos-study.h
+ 
+ ## oct-tex-parser.h is in the SRC list so that it will be distributed
+ ## but not installed.
+@@ -275,6 +276,7 @@ COREFCN_SRC = \
+   %reldir%/riscos-desktop.cc \
+   %reldir%/riscos-gl.cc \
+   %reldir%/riscos-image.cc \
++  %reldir%/riscos-study.cc \
+   %reldir%/riscos-toolkit.cc \
+   %reldir%/syscalls.cc \
+   %reldir%/sysdep.cc \
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index 222bf95..db2304e 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -26,6 +26,7 @@
+ #include "oct-sysdep.h"
+ #include "oct-env.h"
+ #include "riscos-filer.h"
++#include "riscos-study.h"
+ #include "riscos-wimp.h"
+ #include "str-vec.h"
+ 
+@@ -207,6 +208,33 @@ filer_double_click (const std::string& path, bool dir, bool app, bool shift)
+     filer_open (path);
+ }
+ 
++// The User Guide (!Octave.Guide.index/html) in the web browser, as the
++// other RISC OS ports do: only when something runs HTML files.
++static void
++open_user_guide ()
++{
++  const char *g = "<Octave$Dir>.Guide.index/html";
++  int type = 0, objtype = 0;
++  if (_swix (OS_File, _INR (0, 1) | _OUT (0), 17, g, &objtype) || objtype != 1)
++    {
++      octave_stdout << "The user guide isn't in !Octave.Guide.\n";
++      return;
++    }
++  (void) type;
++  char buf[256];
++  int len = 0;
++  if (_swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "Alias$@RunType_FAF", buf,
++             sizeof (buf) - 1, 0, 3, &len) || len <= 0)
++    {
++      octave_stdout << "There's no web browser to show the user guide: start"
++                       " one (NetSurf, say), or open !Octave.Guide.index"
++                       " from the Filer.\n";
++      return;
++    }
++  std::string cmd = std::string ("Filer_Run ") + g;
++  _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++}
++
+ class riscos_events : public interpreter_events
+ {
+ public:
+@@ -264,24 +292,34 @@ public:
+     add_menu_item ("Workspace", [this] () { show_workspace (); });
+     add_menu_item ("History", [this] () { show_command_history (); });
+     add_menu_item ("Files", [this] () { show_file_browser (); });
++    add_menu_item ("Study", [] () { riscos_study::show (); });
++    add_menu_item ("User guide", [] () { open_user_guide (); });
+ 
+     m_dir = sys::env::get_current_directory ();
+     riscos_filer::set_directory (m_dir);
++    riscos_study::create (m_interp);
++    riscos_study::directory_changed (m_dir);
+     make_console_toolbar ();
++    // A working layout to start with, as Qt opens its panes: the files
++    // top left, the console below, the Study window top right.
++    show_file_browser ();
++    riscos_study::show ();
++    riscos_wimp::show_console ();
+   }
+ 
+   // The console's button bar, like the Qt main window's toolbar: the
+   // things used most, one click away.
+-  enum { TB_NEW, TB_FILES, TB_WORKSPACE, TB_HISTORY, TB_HELP, TB_CLEAR,
+-         TB_STOP, TB_PARENT, TB_FOLDER };
++  enum { TB_NEW, TB_FILES, TB_WORKSPACE, TB_HISTORY, TB_STUDY, TB_HELP,
++         TB_CLEAR, TB_STOP, TB_PARENT, TB_FOLDER };
+ 
+   void make_console_toolbar ()
+   {
+-    std::vector<riscos_wimp::tool_item> t (9);
++    std::vector<riscos_wimp::tool_item> t (10);
+     t[TB_NEW].label = "New";
+     t[TB_FILES].label = "Files";
+     t[TB_WORKSPACE].label = "Workspace";
+     t[TB_HISTORY].label = "History";
++    t[TB_STUDY].label = "Study";
+     t[TB_HELP].label = "Help";
+     t[TB_CLEAR].label = "Clear";
+     t[TB_CLEAR].gap_before = true;
+@@ -322,6 +360,7 @@ public:
+       case TB_HISTORY:
+         if (idle) show_command_history (); else run ("commandhistory");
+         break;
++      case TB_STUDY: riscos_study::show (); break;
+       case TB_HELP: run ("doc"); break;
+       case TB_CLEAR: run ("clc"); break;
+       case TB_STOP: riscos_wimp::interrupt_running (); break;
+@@ -369,6 +408,7 @@ public:
+   void pre_input_event ()
+   {
+     riscos_filer::refresh ();
++    riscos_study::before_prompt ();
+   }
+ 
+   // doc (and Documentation in the console menu): the help text in the
+@@ -460,6 +500,7 @@ public:
+   {
+     m_dir = dir;
+     riscos_filer::set_directory (dir);
++    riscos_study::directory_changed (dir);
+     riscos_wimp::toolbar_set_text (riscos_wimp::console_handle (), TB_FOLDER,
+                                    ro_name (dir));
+   }
+@@ -657,7 +698,11 @@ private:
+       case 2: if (have && ! w.empty ()) run (w + " = " + v + ";"); break;
+       case 3: if (have) run ("clear " + v); break;
+       case 4: if (have && p.size () > 1 && p[1] < 6)
+-                run (std::string ("figure; ") + plots[p[1]] + " (" + v + ");");
++                riscos_wimp::run_step (std::string ("Plot ") + v + " ("
++                                       + plots[p[1]] + ")",
++                                       std::string ("figure;\n") + plots[p[1]]
++                                       + " (" + v + ");\ntitle ("
++                                       + quote (v) + ");");
+               break;
+       case 5: if (have && ! w.empty ())
+                 run ("save (" + quote (w) + ", " + quote (v) + ")");
+@@ -673,7 +718,8 @@ private:
+     bool have = (line >= 0 && line < static_cast<int> (m_hist.size ()));
+     return {
+       item ("Run", ! have),
+-      item ("Edit in console", ! have, true),
++      item ("Edit in console", ! have),
++      item ("Add to study", ! have || ! riscos_study::is_open (), true),
+       field ("Create script", "Script file", "history_script.m",
+              m_hist.empty ()),
+       item ("Clear history", m_hist.empty ())
+@@ -688,7 +734,9 @@ private:
+       {
+       case 0: if (have) run (m_hist[line]); break;
+       case 1: if (have) riscos_wimp::set_command_line (m_hist[line]); break;
+-      case 2:
++      case 2: if (have) riscos_study::add_step (m_hist[line], m_hist[line]);
++              break;
++      case 3:
+         if (! w.empty ())
+           {
+             std::string f = w;
+@@ -701,7 +749,7 @@ private:
+             run ("edit " + quote (join (m_dir, f)));
+           }
+         break;
+-      case 3: run ("history -c"); break;
++      case 4: run ("history -c"); break;
+       }
+   }
+ 
+diff --git a/libinterp/corefcn/riscos-study.cc b/libinterp/corefcn/riscos-study.cc
+new file mode 100644
+index 0000000..350ceb4
+--- /dev/null
++++ b/libinterp/corefcn/riscos-study.cc
+@@ -0,0 +1,1635 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#include <algorithm>
++#include <cmath>
++#include <ctime>
++#include <fstream>
++#include <functional>
++#include <iostream>
++#include <map>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#include "file-ops.h"
++#include "oct-env.h"
++#include "oct-sysdep.h"
++#include "riscos-wimp.h"
++
++#include "error.h"
++#include "gh-manager.h"
++#include "graphics.h"
++#include "interpreter.h"
++#include "interpreter-private.h"
++#include "oct-map.h"
++#include "ov.h"
++#include "pager.h"
++#include "riscos-study.h"
++
++#if defined (__riscos)
++#  include <unixlib/local.h>
++#  include <kernel.h>
++#  include <swis.h>
++#endif
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++namespace riscos_study
++{
++#if defined (__riscos)
++
++  using riscos_wimp::menu_item;
++
++  // ---- small helpers ----
++
++  // An Octave double-quoted string.
++  static std::string
++  dq (const std::string& s)
++  {
++    std::string r = "\"";
++    for (char c : s)
++      {
++        if (c == '"' || c == '\\')
++          r += '\\';
++        r += c;
++      }
++    return r + "\"";
++  }
++
++  static std::string
++  sq (const std::string& s)
++  {
++    std::string r = "'";
++    for (char c : s)
++      {
++        r += c;
++        if (c == '\'')
++          r += '\'';
++      }
++    return r + "'";
++  }
++
++  // A column's name as words, for labels: Decimal_Date -> Decimal Date.
++  static std::string
++  words (const std::string& s)
++  {
++    std::string r = s;
++    std::replace (r.begin (), r.end (), '_', ' ');
++    return r;
++  }
++
++  // A valid Octave name from any text: co2-mlo-monthly -> co2_mlo_monthly.
++  static std::string
++  valid_name (const std::string& s)
++  {
++    std::string r;
++    for (char c : s)
++      r += (std::isalnum (static_cast<unsigned char> (c)) ? c : '_');
++    while (r.find ("__") != std::string::npos)
++      r.erase (r.find ("__"), 1);
++    while (! r.empty () && r.back () == '_')
++      r.pop_back ();
++    if (r.empty () || std::isdigit (static_cast<unsigned char> (r[0]))
++        || r[0] == '_')
++      r = "x" + r;
++    return r;
++  }
++
++  static std::string
++  leaf (const std::string& path)
++  {
++    std::size_t k = path.find_last_of ('/');
++    return k == std::string::npos ? path : path.substr (k + 1);
++  }
++
++  static std::string
++  join (const std::string& dir, const std::string& name)
++  {
++    return dir.empty () ? name
++           : (dir.back () == '/' ? dir + name : dir + "/" + name);
++  }
++
++  static std::string
++  ro_name (const std::string& unix_path)
++  {
++    char ro[1024];
++    int ft = 0;
++    if (! __riscosify_std (unix_path.c_str (), 0, ro, sizeof (ro), &ft))
++      return unix_path;
++    std::string r (ro);
++    while (r.size () > 1 && r.back () == '.')
++      r.pop_back ();
++    return r;
++  }
++
++  static std::string
++  unix_name (const std::string& path)
++  {
++    if (path.find ('/') != std::string::npos
++        || path.find_first_of (":$<@") == std::string::npos)
++      return path;
++    char ux[1024];
++    if (! __unixify_std (path.c_str (), ux, sizeof (ux), 0))
++      return path;
++    return ux;
++  }
++
++  static void
++  set_type (const std::string& unix_path, int type)
++  {
++    char ro[1024];
++    int ft = 0;
++    if (__riscosify_std (unix_path.c_str (), 0, ro, sizeof (ro), &ft))
++      _swix (OS_File, _INR (0, 2), 18, ro, type);
++  }
++
++  // As a Filer double-click: an HTML report goes to the browser.
++  static void
++  filer_run (const std::string& unix_path)
++  {
++    std::string cmd = "Filer_Run " + ro_name (unix_path);
++    _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++  }
++
++  // A file (DIR false) or a folder (DIR true) of that name.
++  static bool
++  exists (const std::string& p, bool dir = false)
++  {
++    return dir ? sys::dir_exists (p) : sys::file_exists (p, false);
++  }
++
++  static menu_item
++  item (const std::string& text, bool shaded = false, bool sep = false,
++        bool ticked = false)
++  {
++    menu_item it;
++    it.text = text;
++    it.shaded = shaded;
++    it.separator_after = sep;
++    it.ticked = ticked;
++    return it;
++  }
++
++  static menu_item
++  field (const std::string& text, const std::string& title,
++         const std::string& value, bool shaded = false, bool sep = false)
++  {
++    menu_item it = item (text, shaded, sep);
++    menu_item f;
++    f.text = title;
++    f.writable = true;
++    f.value = value;
++    it.sub.push_back (f);
++    return it;
++  }
++
++  static std::string
++  pad (const std::string& s, std::size_t w)
++  {
++    return s.size () >= w ? s + " " : s + std::string (w - s.size (), ' ');
++  }
++
++  static std::string
++  num (double v)
++  {
++    char b[32];
++    std::snprintf (b, sizeof (b), "%.6g", v);
++    return b;
++  }
++
++  static std::string
++  date_text (double dn)
++  {
++    // datenum -> yyyy-mm-dd (days from year 0; 719529 is 1970-01-01).
++    std::time_t t = static_cast<std::time_t> ((dn - 719529.0) * 86400.0);
++    std::tm tm = *std::gmtime (&t);
++    char b[16];
++    std::strftime (b, sizeof (b), "%Y-%m-%d", &tm);
++    return b;
++  }
++
++  // ---- what the workspace holds: datasets (structures of columns) ----
++
++  struct column
++  {
++    std::string name;
++    bool numeric = false;
++    bool dates = false;
++    double lo = 0, hi = 0;
++    int missing = 0;
++    bool increasing = false;
++  };
++
++  struct dataset
++  {
++    std::string name;
++    int rows = 0;
++    std::vector<column> cols;
++  };
++
++  // A line of the window and what it stands for.
++  enum line_kind { L_NONE, L_DATASET, L_COLUMN, L_STEP };
++  struct line_info
++  {
++    line_kind kind = L_NONE;
++    int ds = -1, col = -1, step = -1;
++  };
++
++  struct step
++  {
++    std::string title;
++    int first = 0, last = 0;                   // script lines, inclusive
++  };
++
++  // Work queued at the prompt, checked when it has all been read.
++  struct pending
++  {
++    int until = 0;                             // command count when done
++    int errors = 0;                            // error count when queued
++    std::function<void (bool ok, const std::string& err)> done;
++  };
++
++  static interpreter *s_interp = nullptr;
++  static int s_window = 0;
++  static std::string s_cwd;
++  static std::string s_dir, s_name;            // the open study
++  static std::vector<dataset> s_data;
++  static std::map<std::string, std::string> s_xcol;   // dataset -> X column
++  static std::vector<step> s_steps;
++  static std::vector<line_info> s_lines;
++  static std::vector<pending> s_pending;
++  static int s_selected = -1;
++  static std::vector<std::string> s_recent;
++  // Which step (1, 2, ...) made each figure, so later changes to that
++  // figure (a line added, a title) go into the same section: publish
++  // closes a section's figures when the section ends.
++  static std::map<int, int> s_fig_step;
++
++  enum { TB_NEW, TB_OPEN, TB_IMPORT, TB_RUNALL, TB_REPORT, TB_SCRIPT };
++
++  static std::string script () { return join (s_dir, s_name + ".m"); }
++  static std::string report () { return join (join (s_dir, "html"), s_name + ".html"); }
++
++  static void refresh ();
++  static void read_steps ();
++  static void add_to_step (int k, const std::string& code);
++
++  // ---- recent studies, kept in Choices ----
++
++  static const char *recent_file = "/<Choices$Write>/Octave/Studies";
++
++  static void
++  load_recent ()
++  {
++    s_recent.clear ();
++    std::ifstream f (recent_file);
++    std::string l;
++    while (std::getline (f, l))
++      if (! l.empty () && exists (l, true))
++        s_recent.push_back (l);
++  }
++
++  static void
++  remember (const std::string& dir)
++  {
++    s_recent.erase (std::remove (s_recent.begin (), s_recent.end (), dir),
++                    s_recent.end ());
++    s_recent.insert (s_recent.begin (), dir);
++    if (s_recent.size () > 8)
++      s_recent.resize (8);
++    sys::mkdir ("/<Choices$Write>/Octave", 0777);
++    std::ofstream f (recent_file);
++    for (auto& r : s_recent)
++      f << r << "\n";
++  }
++
++  // ---- running code ----
++
++  static int
++  queue_lines (const std::string& code)
++  {
++    int n = 0;
++    std::size_t b = 0;
++    while (b < code.size ())
++      {
++        std::size_t e = code.find ('\n', b);
++        if (e == std::string::npos)
++          e = code.size ();
++        std::string l = code.substr (b, e - b);
++        if (l.find_first_not_of (" \t") != std::string::npos)
++          {
++            riscos_wimp::queue_command (l);
++            n++;
++          }
++        b = e + 1;
++      }
++    return n;
++  }
++
++  // Run CODE at the prompt; DONE is called once it has all been read,
++  // with whether an error happened.
++  static void
++  run (const std::string& code,
++       const std::function<void (bool, const std::string&)>& done = nullptr)
++  {
++    int base = riscos_wimp::command_count ();
++    for (auto& p : s_pending)
++      base = std::max (base, p.until);
++    int errs = riscos_wimp::error_count ();
++    int n = queue_lines (code);
++    if (done)
++      s_pending.push_back ({ base + n, errs, done });
++  }
++
++  // Add a %% section to the script.
++  static void
++  append_section (const std::string& title, const std::string& body)
++  {
++    std::ofstream f (script (), std::ios::app);
++    f << "\n%% " << title << "\n" << body;
++    if (! body.empty () && body.back () != '\n')
++      f << "\n";
++    f.close ();
++    set_type (script (), 0xFFF);
++  }
++
++  // A step from the desktop: run it, and when it works add it to the study.
++  static int
++  current_figure ()
++  {
++    gh_manager& gm = __get_gh_manager__ ();
++    graphics_object root = gm.get_object (graphics_handle (0.0));
++    if (! root)
++      return 0;
++    octave_value cf = root.get ("currentfigure");
++    return (cf.is_defined () && ! cf.isempty ())
++           ? static_cast<int> (cf.double_value ()) : 0;
++  }
++
++  static void
++  do_step (const std::string& title, const std::string& code)
++  {
++    if (s_dir.empty ())
++      {
++        run (code);
++        return;
++      }
++    // A change to a figure a step made ("figure (2); title (...)" from
++    // the figure menu, or a line added to the last plot) joins that step.
++    int fig = 0;
++    std::string rec = code;
++    if (code.compare (0, 8, "figure (") == 0)
++      {
++        std::size_t e = code.find ("); ");
++        if (e != std::string::npos)
++          {
++            fig = std::atoi (code.c_str () + 8);
++            rec = code.substr (e + 3);
++          }
++      }
++    else if (code.compare (0, 8, "hold on;") == 0)
++      fig = current_figure ();
++    auto fs = s_fig_step.find (fig);
++    if (fig > 0 && fs != s_fig_step.end ())
++      {
++        int k = fs->second - 1;
++        run (code, [k, rec] (bool ok, const std::string& err)
++          {
++            if (ok)
++              add_to_step (k, rec);
++            else
++              octave_stdout << "That change stopped with an error, so it"
++                               " wasn't added to the study:\n  " << err << "\n";
++          });
++        return;
++      }
++    bool makes_figure = code.compare (0, 7, "figure;") == 0;
++    run (code, [title, code, makes_figure] (bool ok, const std::string& err)
++      {
++        if (ok)
++          {
++            append_section (title, code);
++            if (makes_figure)
++              {
++                read_steps ();
++                int f = current_figure ();
++                if (f > 0)
++                  s_fig_step[f] = static_cast<int> (s_steps.size ());
++              }
++          }
++        else
++          octave_stdout << "That step stopped with an error, so it wasn't"
++                           " added to the study" << (err.empty () ? "" : ":\n  "
++                        + err) << "\n";
++      });
++  }
++
++  // ---- the study script ----
++
++  static void
++  read_steps ()
++  {
++    s_steps.clear ();
++    if (s_dir.empty ())
++      return;
++    std::ifstream f (script ());
++    std::string l;
++    int n = 0;
++    bool header = true;
++    bool pending_note = false;
++    while (std::getline (f, l))
++      {
++        // A note shows its text: "Note: CO2 rises faster...".
++        if (pending_note && l.compare (0, 2, "% ") == 0 && ! s_steps.empty ())
++          {
++            std::string t = l.substr (2);
++            if (t.size () > 50)
++              t = t.substr (0, 47) + "...";
++            s_steps.back ().title = "Note: " + t;
++            pending_note = false;
++          }
++        if (l.compare (0, 2, "%%") == 0)
++          {
++            if (! s_steps.empty ())
++              s_steps.back ().last = n - 1;
++            std::string t = l.substr (2);
++            t.erase (0, t.find_first_not_of (' '));
++            if (header && t.compare (0, 6, "Study:") == 0)
++              ;                                // the title section
++            else
++              s_steps.push_back ({ t, n, n });
++            pending_note = (t == "Note");
++            header = false;
++          }
++        n++;
++      }
++    if (! s_steps.empty ())
++      s_steps.back ().last = n - 1;
++  }
++
++  static std::vector<std::string>
++  script_lines ()
++  {
++    std::vector<std::string> v;
++    std::ifstream f (script ());
++    std::string l;
++    while (std::getline (f, l))
++      v.push_back (l);
++    return v;
++  }
++
++  static std::string
++  step_code (int i)
++  {
++    std::vector<std::string> v = script_lines ();
++    std::string code;
++    for (int k = s_steps[i].first + 1;
++         k <= s_steps[i].last && k < static_cast<int> (v.size ()); k++)
++      {
++        const std::string& l = v[k];
++        std::size_t a = l.find_first_not_of (" \t");
++        if (a == std::string::npos || l[a] == '%' || l[a] == '#')
++          continue;                            // comments: notes
++        code += l + "\n";
++      }
++    return code;
++  }
++
++  static void
++  write_lines (const std::vector<std::string>& v)
++  {
++    std::ofstream f (script ());
++    for (auto& l : v)
++      f << l << "\n";
++    f.close ();
++    set_type (script (), 0xFFF);
++  }
++
++  static void
++  split_lines (const std::string& text, std::vector<std::string>& out)
++  {
++    std::size_t b = 0;
++    while (b < text.size ())
++      {
++        std::size_t e = text.find ('\n', b);
++        if (e == std::string::npos)
++          e = text.size ();
++        out.push_back (text.substr (b, e - b));
++        b = e + 1;
++      }
++  }
++
++  // Add CODE at the end of step K's section (from 0).
++  static void
++  add_to_step (int k, const std::string& code)
++  {
++    read_steps ();
++    if (k < 0 || k >= static_cast<int> (s_steps.size ()))
++      return;
++    std::vector<std::string> v = script_lines ();
++    int at = std::min (s_steps[k].last, static_cast<int> (v.size ()) - 1);
++    while (at > s_steps[k].first && v[at].find_first_not_of (" \t")
++                                    == std::string::npos)
++      at--;
++    std::vector<std::string> add;
++    split_lines (code, add);
++    v.insert (v.begin () + at + 1, add.begin (), add.end ());
++    write_lines (v);
++  }
++
++  // A new section after step K's (from 0).
++  static void
++  insert_section_after (int k, const std::string& title,
++                        const std::string& body)
++  {
++    read_steps ();
++    if (k < 0 || k >= static_cast<int> (s_steps.size ()))
++      {
++        append_section (title, body);
++        return;
++      }
++    std::vector<std::string> v = script_lines ();
++    int at = std::min (s_steps[k].last, static_cast<int> (v.size ()) - 1);
++    while (at > s_steps[k].first && v[at].find_first_not_of (" \t")
++                                    == std::string::npos)
++      at--;
++    std::vector<std::string> add = { "", "%% " + title };
++    split_lines (body, add);
++    v.insert (v.begin () + at + 1, add.begin (), add.end ());
++    write_lines (v);
++    // Figures made by later steps moved down one.
++    for (auto& fs : s_fig_step)
++      if (fs.second > k + 1)
++        fs.second++;
++  }
++
++  static void
++  delete_step (int i)
++  {
++    std::vector<std::string> v = script_lines ();
++    int a = s_steps[i].first, b = s_steps[i].last;
++    // Take the blank line before the section too.
++    if (a > 0 && v[a - 1].empty ())
++      a--;
++    v.erase (v.begin () + a, v.begin () + std::min (b + 1,
++                                                    static_cast<int> (v.size ())));
++    write_lines (v);
++    for (auto it = s_fig_step.begin (); it != s_fig_step.end (); )
++      {
++        if (it->second == i + 1)
++          it = s_fig_step.erase (it);
++        else
++          {
++            if (it->second > i + 1)
++              it->second--;
++            it++;
++          }
++      }
++  }
++
++  // ---- opening and making studies ----
++
++  static void
++  open_study (const std::string& dir, const std::string& name)
++  {
++    s_dir = dir;
++    s_name = name;
++    s_fig_step.clear ();
++    remember (dir);
++    if (! exists (script ()))
++      {
++        char date[32];
++        std::time_t now = std::time (nullptr);
++        std::strftime (date, sizeof (date), "%d %b %Y", std::localtime (&now));
++        std::ofstream f (script ());
++        f << "%% Study: " << name << "\n"
++          << "% Started " << date << " with Octave on RISC OS.  Each section"
++             " below is one step;\n"
++          << "% run them all with \"run " << name << ".m\", or make a"
++             " report with \"publish " << name << ".m\".\n";
++        f.close ();
++        set_type (script (), 0xFFF);
++      }
++    read_steps ();
++    run ("cd " + sq (dir));
++    riscos_wimp::set_text_window_title (s_window, "Study: " + name);
++    show ();
++  }
++
++  void
++  open_folder (const std::string& unix_dir)
++  {
++    std::string dir = unix_dir;
++    while (dir.size () > 1 && dir.back () == '/')
++      dir.pop_back ();
++    if (! exists (dir, true))
++      {
++        octave_stdout << "There's no folder " << ro_name (dir) << "\n";
++        return;
++      }
++    std::string name = valid_name (leaf (dir));
++    // A study script under another name: the first .m whose first line
++    // says "%% Study:".
++    if (! exists (join (dir, name + ".m")))
++      {
++        string_vector files;
++        std::string msg;
++        if (sys::get_dirlist (dir, files, msg))
++          for (octave_idx_type i = 0; i < files.numel (); i++)
++            {
++              std::string fname = files(i);
++              if (fname.size () < 3 || fname.substr (fname.size () - 2) != ".m")
++                continue;
++              std::ifstream f (join (dir, fname));
++              std::string first;
++              std::getline (f, first);
++              if (first.compare (0, 9, "%% Study:") == 0)
++                {
++                  name = fname.substr (0, fname.size () - 2);
++                  break;
++                }
++            }
++      }
++    open_study (dir, name);
++  }
++
++  static void
++  new_study (const std::string& typed)
++  {
++    std::string name = valid_name (typed);
++    std::string dir = join (s_cwd, name);
++    if (exists (dir, true) && exists (join (dir, name + ".m")))
++      {
++        octave_stdout << "There's already a study called " << name
++                      << " here: opening it.\n";
++        open_folder (dir);
++        return;
++      }
++    sys::mkdir (dir, 0777);
++    open_study (dir, name);
++  }
++
++  void
++  import_file (const std::string& path)
++  {
++    std::string lf = leaf (path);
++    std::string base = lf.substr (0, lf.find_last_of ('.'));
++    std::string var = valid_name (base);
++    std::string arg = path;
++    if (! s_dir.empty ())
++      {
++        // Keep a copy in the study folder, so the study stands alone.
++        std::string to = join (s_dir, lf);
++        if (to != path)
++          {
++            std::ifstream in (path, std::ios::binary);
++            std::ofstream out (to, std::ios::binary);
++            out << in.rdbuf ();
++            out.close ();
++            char ro[1024];
++            int ft = 0, objtype = 0, type = 0;
++            if (__riscosify_std (path.c_str (), 0, ro, sizeof (ro), &ft)
++                && ! _swix (OS_File, _INR (0, 1) | _OUT (0) | _OUT (2), 17,
++                            ro, &objtype, &type)
++                && (static_cast<unsigned> (type) & 0xFFF00000u) == 0xFFF00000u)
++              set_type (to, (type >> 8) & 0xFFF);
++          }
++        arg = lf;
++      }
++    do_step ("Import " + lf, var + " = study_import (" + dq (arg) + ");");
++  }
++
++  bool
++  is_open ()
++  {
++    return ! s_dir.empty ();
++  }
++
++  void
++  add_step (const std::string& title, const std::string& code)
++  {
++    if (s_dir.empty ())
++      return;
++    std::string t = title.size () > 60 ? title.substr (0, 57) + "..." : title;
++    append_section (t, code);
++    refresh ();
++  }
++
++  // ---- reading the workspace ----
++
++  static void
++  scan_data ()
++  {
++    s_data.clear ();
++    std::list<std::string> names = s_interp->top_level_variable_names ();
++    for (const auto& n : names)
++      {
++        octave_value v = s_interp->top_level_varval (n);
++        if (! v.isstruct () || v.numel () != 1)
++          continue;
++        octave_scalar_map m = v.scalar_map_value ();
++        dataset d;
++        d.name = n;
++        d.rows = -1;
++        bool ok = m.nfields () > 0;
++        // In the structure's own order (the file's), not sorted.
++        string_vector keys = m.fieldnames ();
++        for (octave_idx_type ki = 0; ok && ki < keys.numel (); ki++)
++          {
++            const octave_value c = m.getfield (keys(ki));
++            dim_vector dv = c.dims ();
++            if (dv.ndims () != 2 || dv(1) != 1 || (! c.isnumeric ()
++                                                    && ! c.iscell ()
++                                                    && ! c.islogical ()))
++              {
++                ok = false;
++                break;
++              }
++            if (d.rows < 0)
++              d.rows = dv(0);
++            else if (d.rows != dv(0))
++              {
++                ok = false;
++                break;
++              }
++            column col;
++            col.name = keys(ki);
++            col.numeric = c.isnumeric () || c.islogical ();
++            if (col.numeric)
++              {
++                NDArray a = c.array_value ();
++                bool first = true, inc = true, whole = true;
++                double prev = 0;
++                for (octave_idx_type i = 0; i < a.numel (); i++)
++                  {
++                    double x = a(i);
++                    if (std::isnan (x))
++                      {
++                        col.missing++;
++                        continue;
++                      }
++                    if (first)
++                      col.lo = col.hi = x;
++                    else
++                      {
++                        col.lo = std::min (col.lo, x);
++                        col.hi = std::max (col.hi, x);
++                        if (x < prev)
++                          inc = false;
++                      }
++                    if (x != std::floor (x))
++                      whole = false;
++                    prev = x;
++                    first = false;
++                  }
++                col.increasing = inc && ! first && a.numel () > 1;
++                std::string lower = col.name;
++                std::transform (lower.begin (), lower.end (), lower.begin (),
++                                ::tolower);
++                col.dates = whole && ! first && col.lo > 620000
++                            && col.hi < 840000
++                            && (lower.find ("date") != std::string::npos
++                                || lower.find ("time") != std::string::npos
++                                || lower.find ("day") != std::string::npos
++                                || lower.find ("month") != std::string::npos);
++              }
++            d.cols.push_back (col);
++          }
++        if (ok && d.rows > 0)
++          s_data.push_back (d);
++      }
++    // Each dataset's X axis: the one chosen, else the first increasing
++    // numeric column that isn't dates (a decimal year beats a date), else
++    // the first increasing one.
++    for (auto& d : s_data)
++      {
++        auto it = s_xcol.find (d.name);
++        bool have = false;
++        if (it != s_xcol.end ())
++          for (auto& c : d.cols)
++            if (c.name == it->second && c.numeric)
++              have = true;
++        if (have)
++          continue;
++        std::string x;
++        for (auto& c : d.cols)
++          if (c.numeric && c.increasing && ! c.dates)
++            {
++              x = c.name;
++              break;
++            }
++        if (x.empty ())
++          for (auto& c : d.cols)
++            if (c.numeric && c.increasing)
++              {
++                x = c.name;
++                break;
++              }
++        s_xcol[d.name] = x;
++      }
++  }
++
++  static const column *
++  find_col (const dataset& d, const std::string& name)
++  {
++    for (auto& c : d.cols)
++      if (c.name == name)
++        return &c;
++    return nullptr;
++  }
++
++  // ---- the window ----
++
++  static void
++  refresh ()
++  {
++    if (! s_window || ! s_interp)
++      return;
++    scan_data ();
++    read_steps ();
++    std::vector<std::string> lines;
++    s_lines.clear ();
++    auto add = [&lines] (const std::string& t, line_info li = line_info ())
++      {
++        lines.push_back (t);
++        s_lines.push_back (li);
++      };
++    if (s_dir.empty ())
++      {
++        add ("\x01No study open");
++        add ("\x02New study starts one: a folder for its data and a script");
++        add ("\x02that records each step you do here, to run again or");
++        add ("\x02publish as a report.  Without a study the steps still run.");
++      }
++    else
++      {
++        add ("\x01Study: " + s_name);
++        add ("\x02" + ro_name (s_dir));
++      }
++    add ("");
++    add ("\x01" "Data");
++    if (s_data.empty ())
++      add ("\x02  Drag a data file (CSV, text, .mat) here to import it.");
++    std::size_t w = 8;
++    for (auto& d : s_data)
++      for (auto& c : d.cols)
++        w = std::max (w, c.name.size () + 4);
++    for (int i = 0; i < static_cast<int> (s_data.size ()); i++)
++      {
++        const dataset& d = s_data[i];
++        line_info li;
++        li.kind = L_DATASET;
++        li.ds = i;
++        add (pad (d.name, w) + std::to_string (d.rows) + " rows, "
++             + std::to_string (d.cols.size ()) + " columns", li);
++        for (int j = 0; j < static_cast<int> (d.cols.size ()); j++)
++          {
++            const column& c = d.cols[j];
++            std::string kind, range;
++            if (! c.numeric)
++              kind = "text";
++            else if (c.dates)
++              {
++                kind = "dates";
++                range = date_text (c.lo) + " to " + date_text (c.hi);
++              }
++            else
++              {
++                kind = "numbers";
++                range = num (c.lo) + " to " + num (c.hi);
++              }
++            if (c.name == s_xcol[d.name])
++              kind = "X axis";
++            if (c.missing)
++              range += ", " + std::to_string (c.missing) + " missing";
++            line_info lc;
++            lc.kind = L_COLUMN;
++            lc.ds = i;
++            lc.col = j;
++            add ("  " + pad (c.name, w - 2) + pad (kind, 9) + range, lc);
++          }
++      }
++    if (! s_dir.empty ())
++      {
++        add ("");
++        add ("\x01Steps");
++        if (s_steps.empty ())
++          add ("\x02  Each step you do from the menus is added here.");
++        for (int k = 0; k < static_cast<int> (s_steps.size ()); k++)
++          {
++            line_info ls;
++            ls.kind = L_STEP;
++            ls.step = k;
++            char b[8];
++            std::snprintf (b, sizeof (b), "%3d  ", k + 1);
++            add (b + s_steps[k].title, ls);
++          }
++      }
++    add ("");
++    add ("\x02Menu on a dataset, column or step for what you can do.");
++    riscos_wimp::set_text_window_lines (s_window, lines);
++    if (s_selected >= static_cast<int> (lines.size ()))
++      s_selected = -1;
++    riscos_wimp::set_text_window_selected (s_window, s_selected);
++  }
++
++  void
++  show ()
++  {
++    if (! s_window)
++      return;
++    refresh ();
++    riscos_wimp::open_text_window (s_window);
++  }
++
++  void
++  before_prompt ()
++  {
++    if (! s_interp)
++      return;
++    std::cerr.flush ();                        // so its errors are counted
++    std::cout.flush ();
++    int count = riscos_wimp::command_count ();
++    bool changed = false;
++    while (! s_pending.empty () && count >= s_pending.front ().until)
++      {
++        pending p = s_pending.front ();
++        s_pending.erase (s_pending.begin ());
++        // Judged by the errors printed: functions that catch their own
++        // errors (legend does) also set the last error message.
++        bool ok = riscos_wimp::error_count () == p.errors;
++        p.done (ok, ok ? "" : riscos_wimp::last_error ());
++        changed = true;
++      }
++    (void) changed;
++    if (riscos_wimp::text_window_is_open (s_window))
++      refresh ();
++  }
++
++  void
++  directory_changed (const std::string& dir)
++  {
++    s_cwd = dir;
++  }
++
++  // ---- what the menus do ----
++
++  // The expression typed (column names alone) with DS. in front of each
++  // column name: "Average - Trend" -> "co2.Average - co2.Trend".
++  static std::string
++  expand (const dataset& d, const std::string& e)
++  {
++    std::string r;
++    std::size_t i = 0;
++    while (i < e.size ())
++      {
++        char c = e[i];
++        if (std::isalpha (static_cast<unsigned char> (c)) || c == '_')
++          {
++            std::size_t j = i;
++            while (j < e.size () && (std::isalnum (static_cast<unsigned char> (e[j]))
++                                     || e[j] == '_'))
++              j++;
++            std::string id = e.substr (i, j - i);
++            bool after_dot = (i > 0 && e[i - 1] == '.');
++            if (! after_dot && find_col (d, id))
++              r += d.name + "." + id;
++            else
++              r += id;
++            i = j;
++          }
++        else if (c == '"' || c == '\'')
++          {
++            std::size_t j = e.find (c, i + 1);
++            if (j == std::string::npos)
++              j = e.size () - 1;
++            r += e.substr (i, j - i + 1);
++            i = j + 1;
++          }
++        else
++          {
++            r += c;
++            i++;
++          }
++      }
++    return r;
++  }
++
++  static std::string
++  plot_code (const dataset& d, const column& x, const column& y,
++             bool add_to_last)
++  {
++    std::string X = d.name + "." + x.name, Y = d.name + "." + y.name;
++    std::string code;
++    if (add_to_last)
++      code = "hold on;\n";
++    else
++      code = "figure;\n";
++    code += "plot (" + X + ", " + Y + ", \"DisplayName\", " + dq (words (y.name))
++            + ");\n";
++    if (add_to_last)
++      code += "hold off; legend (\"show\");\n";
++    else
++      {
++        code += "xlabel (" + dq (words (x.name)) + "); ylabel ("
++                + dq (words (y.name)) + "); title (" + dq (d.name + ": "
++                + words (y.name)) + "); grid on;\n";
++        if (x.dates)
++          code += "datetick (\"x\", \"yyyy\");\n";
++      }
++    return code;
++  }
++
++  static std::vector<menu_item>
++  column_menu (const dataset& d, const column& c)
++  {
++    std::string xn = s_xcol[d.name];
++    const column *x = find_col (d, xn);
++    bool nx = (x == nullptr || x == &c);
++    std::vector<menu_item> m;
++    if (! c.numeric)
++      {
++        m.push_back (field ("Rename", "New name", c.name));
++        m.push_back (item ("Delete column"));
++        return m;
++      }
++    menu_item corr = item ("Correlation with", false, true);
++    for (auto& o : d.cols)
++      if (o.numeric && o.name != c.name)
++        corr.sub.push_back (item (o.name));
++    if (corr.sub.empty ())
++      corr.shaded = true;
++    m.push_back (item ("Summary", false, true));
++    m.push_back (item ("Plot against " + (x ? xn : std::string ("X")), nx));
++    m.push_back (item ("Add to last plot", nx));
++    m.push_back (item ("Histogram", false, true));
++    m.push_back (field ("Trend line", "Degree (1 = straight)", "1", nx));
++    m.push_back (field ("Moving average", "Over how many rows", "12"));
++    m.push_back (item ("Cycles (spectrum)", nx));
++    m.push_back (corr);
++    m.push_back (field ("Missing values", "Values below this", "0", false,
++                        true));
++    m.push_back (item ("Use as X axis", false, false, x == &c));
++    m.push_back (field ("Rename", "New name", c.name));
++    m.push_back (item ("Delete column"));
++    return m;
++  }
++
++  static void
++  column_action (const dataset& d, const column& c,
++                 const std::vector<int>& p, const std::string& w)
++  {
++    std::string D = d.name, C = d.name + "." + c.name;
++    const column *x = find_col (d, s_xcol[d.name]);
++    std::string X = x ? d.name + "." + x->name : "";
++    if (! c.numeric)
++      {
++        if (p[0] == 0 && p.size () > 1 && ! w.empty ())
++          {
++            std::string n = valid_name (w);
++            do_step ("Rename " + c.name + " to " + n,
++                     D + "." + n + " = " + C + "; " + D + " = rmfield (" + D
++                     + ", " + dq (c.name) + ");");
++          }
++        else if (p[0] == 1)
++          do_step ("Delete column " + c.name,
++                   D + " = rmfield (" + D + ", " + dq (c.name) + ");");
++        return;
++      }
++    switch (p[0])
++      {
++      case 0:
++        do_step ("Summary of " + c.name,
++                 "study_summary (" + C + ", " + dq (c.name) + ")");
++        break;
++      case 1:
++        if (x)
++          do_step ("Plot " + c.name + " against " + x->name,
++                   plot_code (d, *x, c, false));
++        break;
++      case 2:
++        if (x)
++          do_step ("Add " + c.name + " to the plot",
++                   plot_code (d, *x, c, true));
++        break;
++      case 3:
++        do_step ("Histogram of " + c.name,
++                 "figure;\nhist (" + C + ", 30);\nxlabel (" + dq (words (c.name))
++                 + "); ylabel (\"Count\"); title (" + dq (D + ": "
++                 + words (c.name)) + "); grid on;");
++        break;
++      case 4:
++        if (x && p.size () > 1)
++          {
++            int deg = std::max (0, std::min (9, std::atoi (w.c_str ())));
++            std::string dg = std::to_string (deg);
++            do_step ("Trend line (degree " + dg + ") for " + c.name,
++                     "ok = ! isnan (" + X + ") & ! isnan (" + C + ");\n"
++                     "p = polyfit (" + X + "(ok), " + C + "(ok), " + dg + ")\n"
++                     + C + "_fit = polyval (p, " + X + ");\n"
++                     + C + "_left = " + C + " - " + C + "_fit;");
++          }
++        break;
++      case 5:
++        if (p.size () > 1)
++          {
++            int n = std::max (2, std::atoi (w.c_str ()));
++            std::string ns = std::to_string (n);
++            do_step ("Moving average of " + c.name + " over " + ns + " rows",
++                     C + "_mean" + ns + " = movmean (" + C + ", " + ns
++                     + ", \"omitnan\");");
++          }
++        break;
++      case 6:
++        if (x)
++          do_step ("Cycles in " + c.name,
++                   "figure;\nstudy_spectrum (" + X + ", " + C + ");\ntitle ("
++                   + dq (D + ": cycles in " + words (c.name)) + ");");
++        break;
++      case 7:
++        if (p.size () > 1)
++          {
++            int k = 0;
++            for (auto& o : d.cols)
++              if (o.numeric && o.name != c.name)
++                {
++                  if (k++ == p[1])
++                    {
++                      std::string O = D + "." + o.name;
++                      do_step ("Correlation of " + c.name + " with " + o.name,
++                               "ok = ! isnan (" + C + ") & ! isnan (" + O
++                               + ");\nr = corr (" + C + "(ok), " + O
++                               + "(ok))");
++                    }
++                }
++          }
++        break;
++      case 8:
++        if (p.size () > 1 && ! w.empty ())
++          do_step (c.name + " below " + w + " are missing",
++                   C + "(" + C + " < " + w + ") = NaN;");
++        break;
++      case 9:
++        s_xcol[d.name] = c.name;
++        refresh ();
++        break;
++      case 10:
++        if (p.size () > 1 && ! w.empty ())
++          {
++            std::string n = valid_name (w);
++            if (s_xcol[d.name] == c.name)
++              s_xcol[d.name] = n;
++            do_step ("Rename " + c.name + " to " + n,
++                     D + "." + n + " = " + C + "; " + D + " = rmfield (" + D
++                     + ", " + dq (c.name) + ");");
++          }
++        break;
++      case 11:
++        do_step ("Delete column " + c.name,
++                 D + " = rmfield (" + D + ", " + dq (c.name) + ");");
++        break;
++      }
++  }
++
++  static std::vector<menu_item>
++  dataset_menu (const dataset& d)
++  {
++    const column *x = find_col (d, s_xcol[d.name]);
++    return {
++      item ("Summary"),
++      item ("Plot all against " + (x ? x->name : std::string ("X")), ! x,
++            true),
++      field ("Keep rows where", "Condition", x ? x->name + " >= " + num (x->lo)
++                                                 : std::string ("")),
++      field ("New column", "Name = expression", "", false, true),
++      field ("Rename", "New name", d.name),
++      item ("Delete")
++    };
++  }
++
++  static void
++  dataset_action (const dataset& d, const std::vector<int>& p,
++                  const std::string& w)
++  {
++    std::string D = d.name;
++    const column *x = find_col (d, s_xcol[d.name]);
++    switch (p[0])
++      {
++      case 0:
++        do_step ("Summary of " + D, "study_summary (" + D + ")");
++        break;
++      case 1:
++        if (x)
++          {
++            std::string code = "figure;\nhold on;\n";
++            for (auto& c : d.cols)
++              if (c.numeric && &c != x)
++                code += "plot (" + D + "." + x->name + ", " + D + "." + c.name
++                        + ", \"DisplayName\", " + dq (words (c.name)) + ");\n";
++            code += "hold off; legend (\"show\");\nxlabel ("
++                    + dq (words (x->name)) + "); title (" + dq (D)
++                    + "); grid on;";
++            if (x->dates)
++              code += "\ndatetick (\"x\", \"yyyy\");";
++            do_step ("Plot all of " + D + " against " + x->name, code);
++          }
++        break;
++      case 2:
++        if (p.size () > 1 && ! w.empty ())
++          do_step ("Keep rows of " + D + " where " + w,
++                   "keep = " + expand (d, w) + ";\n" + D
++                   + " = structfun (@(c) c(keep), " + D
++                   + ", \"UniformOutput\", false);");
++        break;
++      case 3:
++        if (p.size () > 1)
++          {
++            std::size_t eq = w.find ('=');
++            if (eq == std::string::npos)
++              {
++                octave_stdout << "Type the new column as  name = expression,"
++                                 " for example  Rise = Average - Trend\n";
++                break;
++              }
++            std::string n = w.substr (0, eq);
++            n.erase (0, n.find_first_not_of (' '));
++            n.erase (n.find_last_not_of (' ') + 1);
++            n = valid_name (n);
++            std::string e = w.substr (eq + 1);
++            e.erase (0, e.find_first_not_of (' '));
++            do_step ("New column " + n + " = " + e,
++                     D + "." + n + " = " + expand (d, e) + ";");
++          }
++        break;
++      case 4:
++        if (p.size () > 1 && ! w.empty ())
++          {
++            std::string n = valid_name (w);
++            if (n != D)
++              {
++                s_xcol[n] = s_xcol[D];
++                do_step ("Rename " + D + " to " + n,
++                         n + " = " + D + "; clear " + D + ";");
++              }
++          }
++        break;
++      case 5:
++        do_step ("Delete " + D, "clear " + D + ";");
++        break;
++      }
++  }
++
++  static std::vector<menu_item>
++  step_menu (int)
++  {
++    return {
++      item ("Run this step"),
++      item ("Run from here to the end", false, true),
++      item ("Edit script"),
++      field ("Add a note after it", "Note", "", false, true),
++      item ("Delete step")
++    };
++  }
++
++  static void
++  step_action (int k, const std::vector<int>& p, const std::string& w)
++  {
++    switch (p[0])
++      {
++      case 0:
++        run (step_code (k));
++        break;
++      case 1:
++        {
++          std::string code;
++          for (int i = k; i < static_cast<int> (s_steps.size ()); i++)
++            code += step_code (i);
++          run (code);
++        }
++        break;
++      case 2:
++        run ("edit " + sq (script ()));
++        break;
++      case 3:
++        if (p.size () > 1 && ! w.empty ())
++          {
++            insert_section_after (k, "Note", "% " + w);
++            refresh ();
++          }
++        break;
++      case 4:
++        delete_step (k);
++        refresh ();
++        break;
++      }
++  }
++
++  static void run_all ();
++  static void make_report ();
++
++  static std::vector<menu_item>
++  study_menu ()
++  {
++    bool open = ! s_dir.empty ();
++    menu_item recent = item ("Open study");
++    for (auto& r : s_recent)
++      recent.sub.push_back (item (ro_name (r)));
++    menu_item f;
++    f.text = "Folder";
++    f.writable = true;
++    f.value = ro_name (s_cwd);
++    recent.sub.push_back (item ("Folder", false));
++    recent.sub.back ().sub.push_back (f);
++    if (! s_recent.empty ())
++      recent.sub[s_recent.size () - 1].separator_after = true;
++    return {
++      field ("New study", "Name", "MyStudy"),
++      recent,
++      field ("Import data", "File", "", false, true),
++      item ("Run all", ! open),
++      item ("Make report", ! open),
++      item ("Open report", ! open || ! exists (report ())),
++      item ("Edit script", ! open, true),
++      item ("Close study", ! open)
++    };
++  }
++
++  static void
++  study_action (const std::vector<int>& p, const std::string& w)
++  {
++    switch (p[0])
++      {
++      case 0:
++        if (p.size () > 1 && ! w.empty ())
++          new_study (w);
++        break;
++      case 1:
++        if (p.size () > 1)
++          {
++            if (p[1] < static_cast<int> (s_recent.size ()))
++              open_folder (s_recent[p[1]]);
++            else if (p.size () > 2 && ! w.empty ())
++              open_folder (unix_name (w));
++          }
++        break;
++      case 2:
++        if (p.size () > 1 && ! w.empty ())
++          import_file (unix_name (w));
++        break;
++      case 3: run_all (); break;
++      case 4: make_report (); break;
++      case 5: filer_run (report ()); break;
++      case 6: run ("edit " + sq (script ())); break;
++      case 7:
++        s_dir.clear ();
++        s_name.clear ();
++        s_steps.clear ();
++        riscos_wimp::set_text_window_title (s_window, "Study");
++        refresh ();
++        break;
++      }
++  }
++
++  static void
++  run_all ()
++  {
++    if (s_dir.empty ())
++      return;
++    run ("cd " + sq (s_dir) + "\nclose all; clear;\nrun " + sq (s_name + ".m"));
++  }
++
++  static void
++  make_report ()
++  {
++    if (s_dir.empty ())
++      return;
++    octave_stdout << "Making the report: the study runs from the start,"
++                     " which may take a while.\n";
++    std::string html = report ();
++    run ("cd " + sq (s_dir) + "\npublish (" + dq (s_name + ".m") + ");",
++         [html] (bool ok, const std::string& err)
++         {
++           if (ok && exists (html))
++             {
++               set_type (html, 0xFAF);
++               octave_stdout << "The report is " << ro_name (html) << "\n";
++               filer_run (html);
++             }
++           else
++             octave_stdout << "The report wasn't made: " << err << "\n";
++         });
++  }
++
++  // A menu with one writable field, opened at the pointer (from the
++  // toolbar's New, Open and Import buttons).
++  static void
++  ask_at_pointer (const std::string& title, int which)
++  {
++    int ptr[5];
++    _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++    // The entry's own submenu (the field, or the list of studies), so
++    // one click gets to it.
++    std::vector<menu_item> all = study_menu ();
++    riscos_wimp::open_menu (title, all[which].sub, ptr[0] - 64, ptr[1],
++                            [which] (const std::vector<int>& p,
++                                     const std::string& w)
++                            {
++                              std::vector<int> q = { which };
++                              q.insert (q.end (), p.begin (), p.end ());
++                              study_action (q, w);
++                            });
++  }
++
++  static void
++  toolbar_action (int i, const std::string&)
++  {
++    switch (i)
++      {
++      case TB_NEW: ask_at_pointer ("New study", 0); break;
++      case TB_OPEN: ask_at_pointer ("Open study", 1); break;
++      case TB_IMPORT: ask_at_pointer ("Import data", 2); break;
++      case TB_RUNALL: run_all (); break;
++      case TB_REPORT: make_report (); break;
++      case TB_SCRIPT: if (! s_dir.empty ()) run ("edit " + sq (script ())); break;
++      }
++  }
++
++  static std::string menu_title (int line);
++
++  static std::vector<menu_item>
++  window_menu (int line)
++  {
++    if (line >= 0 && line < static_cast<int> (s_lines.size ()))
++      {
++        s_selected = line;
++        riscos_wimp::set_text_window_selected (s_window, line);
++        riscos_wimp::set_text_window_menu_title (s_window, menu_title (line));
++        const line_info& li = s_lines[line];
++        if (li.kind == L_COLUMN)
++          return column_menu (s_data[li.ds], s_data[li.ds].cols[li.col]);
++        if (li.kind == L_DATASET)
++          return dataset_menu (s_data[li.ds]);
++        if (li.kind == L_STEP)
++          return step_menu (li.step);
++      }
++    riscos_wimp::set_text_window_menu_title (s_window, "Study");
++    return study_menu ();
++  }
++
++  static std::string
++  menu_title (int line)
++  {
++    if (line >= 0 && line < static_cast<int> (s_lines.size ()))
++      {
++        const line_info& li = s_lines[line];
++        if (li.kind == L_COLUMN)
++          return s_data[li.ds].cols[li.col].name;
++        if (li.kind == L_DATASET)
++          return s_data[li.ds].name;
++        if (li.kind == L_STEP)
++          return "Step " + std::to_string (li.step + 1);
++      }
++    return "Study";
++  }
++
++  static void
++  window_action (int line, const std::vector<int>& p, const std::string& w)
++  {
++    // The data may have changed since the menu opened: check the line.
++    if (line >= 0 && line < static_cast<int> (s_lines.size ()))
++      {
++        const line_info li = s_lines[line];
++        if (li.kind == L_COLUMN && li.ds < static_cast<int> (s_data.size ()))
++          {
++            dataset d = s_data[li.ds];
++            if (li.col < static_cast<int> (d.cols.size ()))
++              column_action (d, d.cols[li.col], p, w);
++            return;
++          }
++        if (li.kind == L_DATASET && li.ds < static_cast<int> (s_data.size ()))
++          {
++            dataset d = s_data[li.ds];
++            dataset_action (d, p, w);
++            return;
++          }
++        if (li.kind == L_STEP && li.step < static_cast<int> (s_steps.size ()))
++          {
++            step_action (li.step, p, w);
++            return;
++          }
++      }
++    study_action (p, w);
++  }
++
++  static void
++  click (int line, int buttons)
++  {
++    s_selected = line;
++    riscos_wimp::set_text_window_selected (s_window, line);
++    if (! (buttons & 4) || line >= static_cast<int> (s_lines.size ()))
++      return;
++    // Double-click: a column plots, a dataset shows its summary, a step
++    // runs.
++    const line_info& li = s_lines[line];
++    std::vector<int> p = { 0 };
++    if (li.kind == L_COLUMN && li.ds < static_cast<int> (s_data.size ()))
++      {
++        dataset d = s_data[li.ds];
++        const column& c = d.cols[li.col];
++        if (c.numeric && c.name != s_xcol[d.name])
++          p[0] = 1;
++        column_action (d, c, p, "");
++      }
++    else if (li.kind == L_DATASET)
++      dataset_action (s_data[li.ds], p, "");
++    else if (li.kind == L_STEP)
++      step_action (li.step, p, "");
++  }
++
++  void
++  create (interpreter& interp)
++  {
++    if (s_window || ! riscos_wimp::active ())
++      return;
++    s_interp = &interp;
++    s_cwd = sys::env::get_current_directory ();
++    load_recent ();
++    int sw, sh;
++    riscos_wimp::screen_size (sw, sh);
++    s_window = riscos_wimp::create_text_window
++      ("Study", sw * 58 / 100, sh * 12 / 100, std::max (sw * 38 / 100, 600),
++       sh * 80 / 100, [] (int line, int buttons) { click (line, buttons); });
++    if (! s_window)
++      return;
++    // The menu title follows the line (set when the menu is built).
++    riscos_wimp::set_text_window_menu
++      (s_window, "Study",
++       [] (int line) { return window_menu (line); },
++       [] (int line, const std::vector<int>& p, const std::string& w)
++       { window_action (line, p, w); });
++    // A data file dropped here is imported; a folder opens as a study.
++    riscos_wimp::set_text_window_drop
++      (s_window, [] (const std::string& path)
++       {
++         if (exists (path, true))
++           open_folder (path);
++         else
++           import_file (path);
++       });
++
++    std::vector<riscos_wimp::tool_item> t (6);
++    t[TB_NEW].label = "New study";
++    t[TB_OPEN].label = "Open";
++    t[TB_IMPORT].label = "Import";
++    t[TB_RUNALL].label = "Run all";
++    t[TB_RUNALL].gap_before = true;
++    t[TB_REPORT].label = "Report";
++    t[TB_SCRIPT].label = "Script";
++    riscos_wimp::create_toolbar (s_window, t,
++                                 [] (int i, const std::string& w)
++                                 { toolbar_action (i, w); });
++
++    riscos_wimp::set_step_runner
++      ([] (const std::string& title, const std::string& code)
++       { do_step (title, code); });
++  }
++
++#else
++
++  void create (interpreter&) { }
++  void show () { }
++  void before_prompt () { }
++  void directory_changed (const std::string&) { }
++  void open_folder (const std::string&) { }
++  void import_file (const std::string&) { }
++  bool is_open () { return false; }
++  void add_step (const std::string&, const std::string&) { }
++
++#endif
++}
++
++OCTAVE_END_NAMESPACE(octave)
+diff --git a/libinterp/corefcn/riscos-study.h b/libinterp/corefcn/riscos-study.h
+new file mode 100644
+index 0000000..c0ad723
+--- /dev/null
++++ b/libinterp/corefcn/riscos-study.h
+@@ -0,0 +1,68 @@
++////////////////////////////////////////////////////////////////////////
++//
++// Copyright (C) 2026 The Octave Project Developers
++//
++// This file is part of Octave.
++//
++// Octave is free software: you can redistribute it and/or modify it
++// under the terms of the GNU General Public License as published by
++// the Free Software Foundation, either version 3 of the License, or
++// (at your option) any later version.
++//
++// Octave is distributed in the hope that it will be useful, but
++// WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License
++// along with Octave; see the file COPYING.  If not, see
++// <https://www.gnu.org/licenses/>.
++//
++////////////////////////////////////////////////////////////////////////
++
++// The RISC OS desktop's Study window: a data-analysis study built from
++// menus.  A study is a folder holding its data files and one script,
++// NAME.m, with a %% section per step; every step done from the desktop
++// (import, plot, fit, label...) runs at the prompt and, when it worked,
++// is added to the script.  "Run all" replays it, "Report" publishes it.
++
++#if ! defined (octave_riscos_study_h)
++#define octave_riscos_study_h 1
++
++#include "octave-config.h"
++
++#include <string>
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++class interpreter;
++
++namespace riscos_study
++{
++  // Make the window (once the desktop is up).
++  void create (interpreter& interp);
++
++  void show ();
++
++  // Before each prompt: finish the step that just ran, refresh the window.
++  void before_prompt ();
++
++  // The current folder changed.
++  void directory_changed (const std::string& dir);
++
++  // Open a folder as a study (a new one if it has no study script).
++  void open_folder (const std::string& unix_dir);
++
++  // Import a data file (into the study when one is open).
++  void import_file (const std::string& unix_path);
++
++  bool is_open ();
++
++  // Add a step to the open study's script without running it (a command
++  // already run at the prompt, from the History window).
++  void add_step (const std::string& title, const std::string& code);
++}
++
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 7b912c3..59e7184 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -607,6 +607,47 @@ figure_menu (double h, int sx, int sy)
+     }
+   bool grid = ax && ax.get ("xgrid").string_value () == "on";
+   bool axes_on = ax && ax.get ("visible").string_value () == "on";
++  // The text of the axes' title and labels (text objects).
++  auto label = [&gh_mgr, &ax] (const char *prop) -> std::string
++    {
++      if (! ax)
++        return "";
++      graphics_object t
++        = gh_mgr.get_object (graphics_handle (ax.get (prop).double_value ()));
++      if (! t)
++        return "";
++      octave_value v = t.get ("string");
++      if (v.is_string ())
++        {
++          charMatrix m = v.char_matrix_value ();
++          return m.rows () > 0 ? m.row_as_string (0) : "";
++        }
++      return "";
++    };
++  bool legend_on = false;
++  if (fig)
++    {
++      Matrix kids = fig.get_properties ().get_children ();
++      for (octave_idx_type i = 0; i < kids.numel (); i++)
++        {
++          graphics_object k = gh_mgr.get_object (graphics_handle (kids(i)));
++          if (k && k.get ("tag").string_value () == "legend")
++            legend_on = true;
++        }
++    }
++  auto wf = [] (const std::string& t, const std::string& title,
++                const std::string& value, bool shaded)
++    {
++      menu_item m;
++      m.text = t;
++      m.shaded = shaded;
++      menu_item f;
++      f.text = title;
++      f.writable = true;
++      f.value = value;
++      m.sub.push_back (f);
++      return m;
++    };
+ 
+   auto mi = [] (const std::string& t, bool tick = false, bool sep = false,
+                 bool shaded = false)
+@@ -634,14 +675,18 @@ figure_menu (double h, int sx, int sy)
+     mi ("Reset view", false, false, ! ax),
+     mi ("Grid", grid, false, ! ax),
+     mi ("Axes", axes_on, true, ! ax),
++    wf ("Title", "Title", label ("title"), ! ax),
++    wf ("X label", "X label", label ("xlabel"), ! ax),
++    wf ("Y label", "Y label", label ("ylabel"), ! ax),
++    mi ("Legend", legend_on, true, ! ax),
+     save,
+     mi ("Close")
+   };
+ 
+   double hax = ax ? ax.get_handle ().value () : 0;
+   riscos_wimp::open_menu ("Figure", items, sx - 64, sy,
+-    [h, hax, mode, grid, axes_on] (const std::vector<int>& p,
+-                                   const std::string& w)
++    [h, hax, mode, grid, axes_on, legend_on] (const std::vector<int>& p,
++                                              const std::string& w)
+     {
+       switch (p[0])
+         {
+@@ -657,11 +702,46 @@ figure_menu (double h, int sx, int sy)
+           later ([hax, axes_on] (interpreter& interp)
+             { interp.feval ("axis", ovl (hax, axes_on ? "off" : "on")); });
+           break;
+-        case 6:
++        case 6: case 7: case 8:
++          if (p.size () > 1)
++            {
++              // Recorded in an open study: "figure (1); title (...)".
++              static const char *fn[] = { "title", "xlabel", "ylabel" };
++              static const char *what[] = { "Title", "X label", "Y label" };
++              std::string q = "\"";
++              for (char c : w)
++                {
++                  if (c == '"' || c == '\\')
++                    q += '\\';
++                  q += c;
++                }
++              q += "\"";
++              char fg[32];
++              std::snprintf (fg, sizeof (fg), "figure (%d); ",
++                             static_cast<int> (h));
++              riscos_wimp::run_step (std::string (what[p[0] - 6])
++                                     + " of figure " + std::to_string (static_cast<int> (h)),
++                                     fg + std::string (fn[p[0] - 6]) + " ("
++                                     + q + ");");
++            }
++          break;
++        case 9:
++          {
++            char fg[32];
++            std::snprintf (fg, sizeof (fg), "figure (%d); ",
++                           static_cast<int> (h));
++            riscos_wimp::run_step (std::string (legend_on ? "Hide" : "Show")
++                                   + " the legend of figure "
++                                   + std::to_string (static_cast<int> (h)),
++                                   fg + std::string ("legend (\"")
++                                   + (legend_on ? "hide" : "show") + "\");");
++          }
++          break;
++        case 10:
+           if (p.size () > 1 && ! w.empty ())
+             save_png (h, w);
+           break;
+-        case 7:
++        case 11:
+           s_close_queue.push_back (h);
+           break;
+         }
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 84c1c31..2bc16a5 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -116,6 +116,9 @@ static bool s_hook_installed = false;
+ // Octave$WimpDebug: a log in <Wimp$ScrapDir>.OctaveDbg, closed after each
+ // line so it can be read while Octave runs.
+ static bool s_dbg = false;
++static std::string s_scan_line;                 // output line so far
++static int s_error_count = 0;                   // "error: " lines printed
++static std::string s_last_error;
+ static int s_dbg_events = 0;
+ 
+ static void
+@@ -261,6 +264,22 @@ static std::string s_out_partial;              // output line not ended yet
+ static void
+ append_text (const char *p, std::size_t n)
+ {
++  // Count the errors that reach the console (an error caught inside a
++  // function never prints): the Study window judges its steps by them.
++  for (std::size_t i = 0; i < n; i++)
++    {
++      if (p[i] == '\n')
++        {
++          if (s_scan_line.compare (0, 7, "error: ") == 0)
++            {
++              s_error_count++;
++              s_last_error = s_scan_line.substr (7);
++            }
++          s_scan_line.clear ();
++        }
++      else if (s_scan_line.size () < 400)
++        s_scan_line += p[i];
++    }
+   if (s_reading && ! s_prompt.empty () && s_partial == s_prompt)
+     {
+       // Whole lines go above the prompt; an unfinished one waits for the
+@@ -275,6 +294,18 @@ append_text (const char *p, std::size_t n)
+ }
+ 
+ // Latin-1 for Corpus: decode UTF-8, anything outside Latin-1 becomes '?'.
++int
++error_count ()
++{
++  return s_error_count;
++}
++
++std::string
++last_error ()
++{
++  return s_last_error;
++}
++
+ static void
+ append_raw (const char *p, std::size_t n)
+ {
+@@ -424,20 +455,20 @@ selected_cols (int i, int& a, int& b)
+ }
+ 
+ static void
+-paint_text (const std::string& t, int x, int y, unsigned bg)
++paint_text (const std::string& t, int x, int y, unsigned bg,
++            unsigned fg = 0x00000000)
+ {
+   if (t.empty ())
+     return;
+   _kernel_oserror *e = nullptr;
+   if (s_font)
+     {
+-      _swix (ColourTrans_SetFontColours, _INR (0, 3), s_font, bg,
+-             0x00000000, 14);
++      _swix (ColourTrans_SetFontColours, _INR (0, 3), s_font, bg, fg, 14);
+       e = _swix (Font_Paint, _INR (0, 4), s_font, t.c_str (), 0x110, x, y);
+     }
+   if (! s_font || e)
+     {
+-      _swix (Wimp_TextOp, _INR (0, 2), 0, 0x00000000, bg);
++      _swix (Wimp_TextOp, _INR (0, 2), 0, fg, bg);
+       _swix (Wimp_TextOp, _INR (0, 5), 2, t.c_str (), -1, -1, x, y);
+     }
+ }
+@@ -923,12 +954,13 @@ quoted (const std::string& path)
+ static void
+ run_command (const std::string& cmd)
+ {
+-  if (s_reading)
++  // At the prompt the first command becomes the line; any more queued
++  // before it is read wait their turn (each used to replace the last).
++  if (s_reading && ! s_line_ready && s_pending_cmds.empty ())
+     {
+       set_input (cmd);
+       s_line_ready = true;
+     }
+-
+   else
+     s_pending_cmds.push_back (cmd);
+ }
+@@ -1573,6 +1605,9 @@ struct text_window
+   std::string menu_title;
+   text_menu_builder menu_build;
+   text_menu_action menu_act;
++  int top = 0;                                 // toolbar height, OS units
++  int selected = -1;                           // highlighted line
++  std::function<void (const std::string&)> drop;
+ };
+ 
+ static std::map<int, text_window *> s_text_windows;   // never freed
+@@ -1587,31 +1622,37 @@ text_window_redraw (text_window& tw, int *block)
+   while (more != 0)
+     {
+       int ox = block[1] - block[5];
+-      int oy = block[4] - block[6];
++      int oy = block[4] - block[6] - tw.top;   // below any toolbar
+       int first = (oy - block[10]) / s_lh - 1;
+       int last = (oy - block[8]) / s_lh + 1;
+       if (first < 0)
+         first = 0;
+       if (last > n - 1)
+         last = n - 1;
+-      if (s_font)
+-        _swix (ColourTrans_SetFontColours, _INR (0, 3), s_font,
+-               0xFFFFFF00, 0x00000000, 14);
+-      else
+-        _swix (Wimp_TextOp, _INR (0, 2), 0, 0x00000000, 0xFFFFFF00);
+       for (int i = first; i <= last; i++)
+         {
+-          std::string t = to_latin1 (tw.lines[i]);
++          // A first byte of 1 marks a heading (dark blue), 2 a dim line.
++          // (to_latin1 drops control bytes: look before converting.)
++          const std::string& raw = tw.lines[i];
++          unsigned fg = 0x00000000;
++          if (! raw.empty () && raw[0] == '\x01')
++            fg = 0x80300000;                   // dark blue (BBGGRR00)
++          else if (! raw.empty () && raw[0] == '\x02')
++            fg = 0x80808000;                   // grey
++          std::string t = to_latin1 (raw);
++          unsigned bg = 0xFFFFFF00;
++          int ytop = oy - s_margin - i * s_lh;
++          if (i == tw.selected)
++            {
++              bg = sel_colour;
++              _swix (ColourTrans_SetGCOL, _IN (0) | _INR (3, 4), bg, 0, 0);
++              _swix (OS_Plot, _INR (0, 2), 4, ox, ytop - s_lh);
++              _swix (OS_Plot, _INR (0, 2), 101, ox + 8192, ytop - 1);
++            }
+           if (t.empty ())
+             continue;
+-          int y = oy - (i + 1) * s_lh + s_desc - s_margin;
+-          _kernel_oserror *e = nullptr;
+-          if (s_font)
+-            e = _swix (Font_Paint, _INR (0, 4), s_font, t.c_str (), 0x110,
+-                       ox + s_margin, y);
+-          if (! s_font || e)
+-            _swix (Wimp_TextOp, _INR (0, 5), 2, t.c_str (), -1, -1,
+-                   ox + s_margin, y);
++          int y = ytop - s_lh + s_desc;
++          paint_text (t, ox + s_margin, y, bg, fg);
+         }
+       r.r[1] = reinterpret_cast<int> (block);
+       more = _kernel_swi (Wimp_GetRectangle, &r, &r) ? 0 : r.r[0];
+@@ -1632,16 +1673,29 @@ text_window_event (int handle, int reason, int *block)
+       return true;
+     case 2:
+       _swix (Wimp_OpenWindow, _INR (1, 2), block, 0);
++      open_toolbar (handle);
+       return true;
+     case 3:
+       _swix (Wimp_CloseWindow, _IN (1), block);
+       return true;
++    case 17:                                   // a file dropped here
++      {
++        char ux[1024];
++        const char *src = reinterpret_cast<const char *> (&block[11]);
++        bool ok = tw.drop && __unixify_std (src, ux, sizeof (ux), block[10]);
++        block[3] = block[2];
++        block[4] = 4;                          // Message_DataLoadAck
++        _swix (Wimp_SendMessage, _INR (0, 2), 17, block, block[1]);
++        if (ok)
++          tw.drop (ux);
++      }
++      return true;
+     case 6:                                    // x, y, buttons, window, icon
+       {
+         int st[10];
+         st[0] = handle;
+         _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
+-        int oy = st[4] - st[6];
++        int oy = st[4] - st[6] - tw.top;
+         int line = (oy - s_margin - block[1]) / s_lh;
+         bool on_line = (block[1] <= oy - s_margin && line >= 0
+                         && line < static_cast<int> (tw.lines.size ()));
+@@ -1651,7 +1705,9 @@ text_window_event (int handle, int reason, int *block)
+               {
+                 int l = on_line ? line : -1;
+                 text_menu_action act = tw.menu_act;
+-                open_menu (tw.menu_title, tw.menu_build (l),
++                // Built first: the builder may set the title.
++                std::vector<menu_item> items = tw.menu_build (l);
++                open_menu (tw.menu_title, items,
+                            block[0] - 64, block[1],
+                            [act, l] (const std::vector<int>& path,
+                                      const std::string& written)
+@@ -1725,7 +1781,7 @@ set_text_window_lines (int handle, const std::vector<std::string>& lines)
+   for (auto& l : lines)
+     longest = std::max (longest, l.size ());
+   int w = std::max (vis_w, static_cast<int> (longest) * s_cw + 2 * s_margin);
+-  int h = std::max (vis_h, static_cast<int> (lines.size ()) * s_lh
++  int h = std::max (vis_h, tw.top + static_cast<int> (lines.size ()) * s_lh
+                            + 2 * s_margin);
+   int ext[4] = { 0, -h, w, 0 };
+   _swix (Wimp_SetExtent, _INR (0, 1), handle, ext);
+@@ -1752,6 +1808,34 @@ open_text_window (int handle)
+   _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
+   st[7] = -1;
+   _swix (Wimp_OpenWindow, _INR (1, 2), st, 0);
++  open_toolbar (handle);
++}
++
++void
++set_text_window_selected (int handle, int line)
++{
++  auto it = s_text_windows.find (handle);
++  if (it == s_text_windows.end () || it->second->selected == line)
++    return;
++  it->second->selected = line;
++  _swix (Wimp_ForceRedraw, _INR (0, 4), handle, 0, -1000000, 1000000, 0);
++}
++
++void
++set_text_window_menu_title (int handle, const std::string& t)
++{
++  auto it = s_text_windows.find (handle);
++  if (it != s_text_windows.end ())
++    it->second->menu_title = t;
++}
++
++void
++set_text_window_drop (int handle,
++                      const std::function<void (const std::string&)>& f)
++{
++  auto it = s_text_windows.find (handle);
++  if (it != s_text_windows.end ())
++    it->second->drop = f;
+ }
+ 
+ bool
+@@ -2028,6 +2112,9 @@ create_toolbar (int parent, const std::vector<tool_item>& items,
+               { return toolbar_event (bar, reason, block); });
+   if (parent == s_console)
+     s_top = tb->height;
++  auto tw = s_text_windows.find (parent);
++  if (tw != s_text_windows.end ())
++    tw->second->top = tb->height;
+   return tb->height;
+ }
+ 
+@@ -2105,6 +2192,34 @@ toolbar_set_text (int parent, int index, const std::string& text)
+   _swix (Wimp_SetIconState, _IN (1), b);       // redraw it
+ }
+ 
++static step_runner s_step_runner;
++
++void
++set_step_runner (const step_runner& r)
++{
++  s_step_runner = r;
++}
++
++void
++run_step (const std::string& title, const std::string& code)
++{
++  if (s_step_runner)
++    {
++      s_step_runner (title, code);
++      return;
++    }
++  std::size_t b = 0;
++  while (b < code.size ())
++    {
++      std::size_t e = code.find ('\n', b);
++      if (e == std::string::npos)
++        e = code.size ();
++      if (e > b)
++        queue_command (code.substr (b, e - b));
++      b = e + 1;
++    }
++}
++
+ int
+ console_handle ()
+ {
+@@ -2446,10 +2561,17 @@ void set_text_window_menu (int, const std::string&, const text_menu_builder&,
+ void set_console_menu (const text_menu_builder&, const text_menu_action&) { }
+ int create_toolbar (int, const std::vector<tool_item>&, const tool_handler&) { return 0; }
+ void open_toolbar (int) { }
++void set_text_window_selected (int, int) { }
++void set_text_window_menu_title (int, const std::string&) { }
++void set_text_window_drop (int, const std::function<void (const std::string&)>&) { }
+ void destroy_toolbar (int) { }
+ void toolbar_select (int, int, bool) { }
+ void toolbar_set_text (int, int, const std::string&) { }
+ int console_handle () { return 0; }
++int error_count () { return 0; }
++std::string last_error () { return ""; }
++void set_step_runner (const step_runner&) { }
++void run_step (const std::string&, const std::string&) { }
+ void interrupt_running () { }
+ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 9ee223b..3e9d978 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -103,6 +103,15 @@ extern OCTAVE_API void set_text_window_lines (int handle,
+ extern OCTAVE_API void open_text_window (int handle);
+ extern OCTAVE_API void set_text_window_title (int handle, const std::string& t);
+ extern OCTAVE_API bool text_window_is_open (int handle);
++// Highlight one line (-1: none).  A line whose first byte is 1 is drawn as
++// a heading (dark blue), 2 as a dim (grey) line.
++extern OCTAVE_API void set_text_window_selected (int handle, int line);
++// The title of the window's menu (a menu builder may change it).
++extern OCTAVE_API void set_text_window_menu_title (int handle,
++                                                   const std::string& t);
++// Files dropped on the window (Unix paths).
++extern OCTAVE_API void set_text_window_drop
++  (int handle, const std::function<void (const std::string&)>& f);
+ 
+ // Menus.  An item has a submenu, or is a writable field (RISC OS's way to
+ // ask for a name: the text typed is passed to the handler), or is a plain
+@@ -169,10 +178,24 @@ extern OCTAVE_API void set_console_menu (const text_menu_builder& build,
+ extern OCTAVE_API void add_menu_item (const std::string& name,
+                                       const std::function<void ()>& f);
+ 
++// Errors printed in the console so far ("error: " lines), and the last.
++extern OCTAVE_API int error_count ();
++extern OCTAVE_API std::string last_error ();
++
+ // Commands read so far, and a command to run at the next prompt.
+ extern OCTAVE_API int command_count ();
+ extern OCTAVE_API void queue_command (const std::string& cmd);
+ 
++// A step of work from the desktop (a plot, a fit, a label): TITLE says
++// what it does, CODE is the Octave code, one or more lines.  It runs at
++// the next prompt; when a study is open (riscos-study.cc installs a
++// runner) it is also recorded in the study's script.
++typedef std::function<void (const std::string& title,
++                            const std::string& code)> step_runner;
++extern OCTAVE_API void set_step_runner (const step_runner& r);
++extern OCTAVE_API void run_step (const std::string& title,
++                                 const std::string& code);
++
+ // The console's selection and the clipboard.
+ extern OCTAVE_API bool has_selection ();
+ extern OCTAVE_API void copy_selection ();
+diff --git a/scripts/module.mk b/scripts/module.mk
+index fcb6708..275d4f8 100644
+--- a/scripts/module.mk
++++ b/scripts/module.mk
+@@ -30,6 +30,7 @@ include %reldir%/plot/util/module.mk
+ include %reldir%/polynomial/module.mk
+ include %reldir%/prefs/module.mk
+ include %reldir%/profiler/module.mk
++include %reldir%/riscos/module.mk
+ include %reldir%/set/module.mk
+ include %reldir%/signal/module.mk
+ include %reldir%/sparse/module.mk
+diff --git a/scripts/riscos/module.mk b/scripts/riscos/module.mk
+new file mode 100644
+index 0000000..a327eaf
+--- /dev/null
++++ b/scripts/riscos/module.mk
+@@ -0,0 +1,16 @@
++FCN_FILE_DIRS += %reldir%
++
++%canon_reldir%_FCN_FILES = \
++  %reldir%/study_import.m \
++  %reldir%/study_spectrum.m \
++  %reldir%/study_summary.m
++
++%canon_reldir%dir = $(fcnfiledir)/riscos
++
++%canon_reldir%_DATA = $(%canon_reldir%_FCN_FILES)
++
++FCN_FILES += $(%canon_reldir%_FCN_FILES)
++
++PKG_ADD_FILES += %reldir%/PKG_ADD
++
++DIRSTAMP_FILES += %reldir%/$(octave_dirstamp)
+diff --git a/scripts/riscos/study_import.m b/scripts/riscos/study_import.m
+new file mode 100644
+index 0000000..fcfa572
+--- /dev/null
++++ b/scripts/riscos/study_import.m
+@@ -0,0 +1,139 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn  {} {@var{data} =} study_import (@var{file})
++## Read a table of data into a structure with one field per column.
++##
++## @var{file} is a delimited text file (comma, semicolon, tab or space
++## separated, such as a CSV file) or a @file{.mat} file.  The first line
++## names the columns when it isn't numbers; the names are made into valid
++## field names (spaces become underscores).  Lines starting with @samp{#}
++## or @samp{%} are skipped.
++##
++## A column of numbers becomes a numeric column vector; empty cells,
++## @samp{NA} and @samp{NaN} are missing values (NaN).  A column of dates
++## written @samp{YYYY-MM-DD} or @samp{YYYY-MM} becomes date numbers (see
++## @code{datenum}; a month alone counts as its first day).  Any other
++## column is kept as a cell array of text.
++##
++## For a @file{.mat} file the result is the structure @code{load} returns.
++##
++## The RISC OS desktop's Study window uses this to import data files.
++## @seealso{study_summary, importdata, csvread, load}
++## @end deftypefn
++
++function data = study_import (file)
++
++  if (nargin != 1 || ! ischar (file))
++    print_usage ();
++  endif
++
++  [~, ~, ext] = fileparts (file);
++  if (strcmpi (ext, ".mat"))
++    data = load (file);
++    return;
++  endif
++
++  txt = fileread (file);
++  lines = regexp (txt, '\r?\n', "split");
++  lines = strtrim (lines);
++  keep = ! cellfun ("isempty", lines);
++  lines = lines(keep);
++  keep = ! cellfun (@(l) any (l(1) == "#%"), lines);
++  lines = lines(keep);
++  if (isempty (lines))
++    error ("study_import: %s has no data", file);
++  endif
++
++  ## The delimiter: the one the first line has most of.
++  first = lines{1};
++  cands = {",", ";", "\t"};
++  counts = cellfun (@(d) numel (strfind (first, d)), cands);
++  [n, k] = max (counts);
++  if (n > 0)
++    delim = cands{k};
++    split = @(l) strtrim (strsplit (l, delim, "CollapseDelimiters", false));
++  else
++    split = @(l) regexp (l, '\s+', "split");
++  endif
++
++  rows = cellfun (split, lines, "UniformOutput", false);
++  ncol = max (cellfun ("numel", rows));
++  cells = repmat ({""}, numel (rows), ncol);
++  for i = 1:numel (rows)
++    cells(i,1:numel (rows{i})) = strrep (rows{i}, '"', "");
++  endfor
++
++  ## A header line when most of its cells aren't numbers.
++  hdr = cells(1,:);
++  if (mean (isnan (str2double (hdr)) & ! cellfun ("isempty", hdr)) > 0.5)
++    names = hdr;
++    cells(1,:) = [];
++  else
++    names = arrayfun (@(i) sprintf ("Col%d", i), 1:ncol,
++                      "UniformOutput", false);
++  endif
++  names(cellfun ("isempty", names)) = {"Col"};
++  names = regexprep (strtrim (names), '\s+', "_");
++  names = matlab.lang.makeValidName (names);
++  names = matlab.lang.makeUniqueStrings (names);
++
++  data = struct ();
++  for j = 1:ncol
++    c = cells(:,j);
++    missing = cellfun ("isempty", c) | strcmpi (c, "NA") | strcmpi (c, "NaN");
++    v = str2double (c);
++    if (all (! isnan (v) | missing))
++      v(missing) = NaN;                # NA and empty cells: plain NaN
++      data.(names{j}) = v;
++    elseif (all (missing | ! cellfun ("isempty",
++                 regexp (c, '^\d{4}-\d{1,2}(-\d{1,2})?$', "once"))))
++      d = NaN (numel (c), 1);
++      for i = find (! missing)'
++        p = sscanf (c{i}, "%d-%d-%d");
++        if (numel (p) < 3)
++          p(3) = 1;
++        endif
++        d(i) = datenum (p(1), p(2), p(3));
++      endfor
++      data.(names{j}) = d;
++    else
++      data.(names{j}) = c;
++    endif
++  endfor
++
++endfunction
++
++
++%!test
++%! f = [tempname() ".csv"];
++%! fid = fopen (f, "w");
++%! fprintf (fid, "# comment\nDate,Decimal Date,Average\n1958-03,1958.2,315.7\n1958-04,1958.3,NA\n");
++%! fclose (fid);
++%! d = study_import (f);
++%! unlink (f);
++%! assert (fieldnames (d), {"Date"; "Decimal_Date"; "Average"});
++%! assert (d.Date, [datenum(1958,3,1); datenum(1958,4,1)]);
++%! assert (d.Average, [315.7; NaN]);
++
++%!error <Invalid call> study_import ()
+diff --git a/scripts/riscos/study_spectrum.m b/scripts/riscos/study_spectrum.m
+new file mode 100644
+index 0000000..32a67b4
+--- /dev/null
++++ b/scripts/riscos/study_spectrum.m
+@@ -0,0 +1,93 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn  {} {} study_spectrum (@var{t}, @var{y})
++## @deftypefnx {} {} study_spectrum (@var{t}, @var{y}, @var{order})
++## @deftypefnx {} {[@var{f}, @var{a}, @var{period}] =} study_spectrum (@dots{})
++## Find the cycles in @var{y}, measured at the evenly spaced times @var{t}.
++##
++## The trend is taken out of @var{y} first: a polynomial of degree
++## @var{order} (2, a curve, when not given; 0 takes out only the mean).
++## Missing values are filled in from their neighbours.  Then @code{fft} gives the
++## amplitude @var{a} of each frequency @var{f}, in cycles per unit of
++## @var{t}.  @var{period} is the period of the strongest cycle, in units
++## of @var{t}: for monthly data with @var{t} in years, a yearly cycle
++## shows as a peak at 1 cycle per year and a period of 1.
++##
++## With no outputs the spectrum is plotted in the current figure, with
++## the strongest cycle marked.
++## @seealso{fft, detrend, study_summary}
++## @end deftypefn
++
++function [f, a, period] = study_spectrum (t, y, order = 2)
++
++  if (nargin < 2)
++    print_usage ();
++  endif
++
++  t = double (t(:));
++  y = double (y(:));
++  ok = ! isnan (t) & ! isnan (y);
++  if (nnz (ok) < 4)
++    error ("study_spectrum: need at least 4 values");
++  endif
++  y = interp1 (t(ok), y(ok), t, "linear", "extrap");
++  ok = ! isnan (t);
++  t = t(ok);
++  y = y(ok);
++  dt = median (diff (t));
++  if (! (dt > 0))
++    error ("study_spectrum: T must increase");
++  endif
++
++  y = detrend (y, order);
++  n = numel (y);
++  Y = fft (y);
++  m = floor (n / 2);
++  a = 2 * abs (Y(2:m+1)) / n;
++  f = (1:m)' / (n * dt);
++  [~, k] = max (a);
++  period = 1 / f(k);
++
++  if (nargout == 0)
++    plot (f, a, "DisplayName", "Amplitude");
++    hold on;
++    plot (f(k), a(k), "o");
++    hold off;
++    text (f(k), a(k), sprintf ("  period %.4g", period));
++    xlabel ("Cycles per unit of time");
++    ylabel ("Amplitude");
++    grid on;
++    clear f;
++  endif
++
++endfunction
++
++
++%!test
++%! t = (0:1/12:20)';
++%! y = 3 * sin (2 * pi * t) + 0.5 * t;
++%! [f, a, p] = study_spectrum (t, y);
++%! assert (p, 1, 0.01);
++
++%!error <Invalid call> study_spectrum (1)
+diff --git a/scripts/riscos/study_summary.m b/scripts/riscos/study_summary.m
+new file mode 100644
+index 0000000..bb6bb6f
+--- /dev/null
++++ b/scripts/riscos/study_summary.m
+@@ -0,0 +1,125 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++## Octave is distributed in the hope that it will be useful, but
++## WITHOUT ANY WARRANTY; without even the implied warranty of
++## MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++## GNU General Public License for more details.
++##
++## You should have received a copy of the GNU General Public License
++## along with Octave; see the file COPYING.  If not, see
++## <https://www.gnu.org/licenses/>.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn  {} {} study_summary (@var{x})
++## @deftypefnx {} {} study_summary (@var{data})
++## @deftypefnx {} {} study_summary (@var{x}, @var{name})
++## @deftypefnx {} {@var{s} =} study_summary (@dots{})
++## Print summary statistics of a column of numbers, or of every numeric
++## column of a structure of columns (as @code{study_import} makes).
++##
++## For each column: how many values, how many are missing (NaN), the
++## smallest, largest, mean, median and standard deviation, leaving the
++## missing values out.  @var{name} labels a single column.  Date columns (see @code{study_import}) show their
++## first and last dates instead.
++##
++## With an output, nothing is printed and @var{s} is a structure array
++## with fields @code{name}, @code{count}, @code{missing}, @code{min},
++## @code{max}, @code{mean}, @code{median} and @code{std}.
++## @seealso{study_import, mean, median, std}
++## @end deftypefn
++
++function s = study_summary (x, name)
++
++  if (nargin < 1 || nargin > 2)
++    print_usage ();
++  endif
++
++  if (isstruct (x))
++    names = fieldnames (x);
++    cols = cellfun (@(n) x.(n), names, "UniformOutput", false);
++  else
++    if (nargin == 2)
++      names = {name};
++    else
++      names = {inputname(1, false)};
++    endif
++    if (isempty (names{1}))
++      names = {"x"};
++    endif
++    cols = {x};
++  endif
++
++  s = struct ("name", {}, "count", {}, "missing", {}, "min", {}, "max", {},
++              "mean", {}, "median", {}, "std", {}, "dates", {});
++  for i = 1:numel (cols)
++    v = cols{i};
++    if (! isnumeric (v) && ! islogical (v))
++      continue;
++    endif
++    v = double (v(:));
++    ok = v(! isnan (v));
++    r.name = names{i};
++    r.count = numel (v);
++    r.missing = numel (v) - numel (ok);
++    if (isempty (ok))
++      [r.min, r.max, r.mean, r.median, r.std] = deal (NaN);
++    else
++      r.min = min (ok);
++      r.max = max (ok);
++      r.mean = mean (ok);
++      r.median = median (ok);
++      r.std = std (ok);
++    endif
++    r.dates = is_dates (ok, names{i});
++    s(end+1) = r;
++  endfor
++
++  if (nargout == 0)
++    w = max ([8, cellfun("numel", {s.name})]);
++    printf ("%-*s %7s %7s %12s %12s %12s %12s %12s\n", w, "Column",
++            "Count", "Missing", "Min", "Max", "Mean", "Median", "Std");
++    for r = s
++      if (r.dates)
++        printf ("%-*s %7d %7d %12s %12s   (dates)\n", w, r.name, r.count,
++                r.missing, datestr (r.min, "yyyy-mm-dd"),
++                datestr (r.max, "yyyy-mm-dd"));
++      else
++        printf ("%-*s %7d %7d %12.5g %12.5g %12.5g %12.5g %12.5g\n", w,
++                r.name, r.count, r.missing, r.min, r.max, r.mean,
++                r.median, r.std);
++      endif
++    endfor
++    clear s;
++  endif
++
++endfunction
++
++## Date numbers from study_import: whole days from 1700 to 2300, in a
++## column whose name says so.
++function tf = is_dates (v, name)
++  tf = ! isempty (v) && all (v == fix (v)) && min (v) > 620000 ...
++       && max (v) < 840000 ...
++       && ! isempty (regexpi (name, "date|time|day|month", "once"));
++endfunction
++
++
++%!test
++%! d.Year = [2000; 2001; 2002];
++%! d.Value = [1; NaN; 3];
++%! s = study_summary (d);
++%! assert ({s.name}, {"Year", "Value"});
++%! assert (s(2).missing, 1);
++%! assert (s(2).mean, 2);
++
++%!error <Invalid call> study_summary ()
+-- 
+2.43.0
+
