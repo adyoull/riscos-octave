@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 24 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos2</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos3</span>
 </div>
 </header>
 <main>
@@ -494,6 +494,8 @@ octave:3&gt; plot (x, sin (x))</pre>
 </table>
 <figure><img src="images/surf-rotate.png" alt="Rotating a surface"><figcaption><code>surf (peaks (40))</code>, being turned round with Rotate on.</figcaption></figure>
 <p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was drawn. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Save as</b> on the figure's menu lets you name it; a name ending <code>.jpg</code> saves a JPEG, and anything else a PNG. <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
+<p>For a picture that stays sharp at any size, in a document or for printing, save the figure as a vector file with <code>print</code> or <code>saveas</code>: <code>print -dpdf trend.pdf</code>, <code>print -dsvg trend.svg</code>, <code>print -depsc trend.eps</code>, or <code>saveas (gcf, "trend.pdf")</code>. PostScript (<code>-dps</code>) and TikZ for LaTeX (<code>-dtikz</code>) work too. The file gets its RISC OS type, so a PDF opens in your PDF viewer and an SVG in a browser or a drawing program that reads SVG.</p>
+<div class="box tip"><b class="label">TIP</b>PDF and EPS keep the lines and text as they are, but a surface is made of many small shaded triangles; some PDF viewers draw hairline gaps between them. SVG usually looks best for 3-D plots.</div>
 
 <h3 class="chapter" id="ch18"><span>18</span> Dialogue boxes and controls in figures</h3>
 <p>Octave's functions for asking questions, choosing files and putting buttons in figures all work on RISC OS, so scripts written for Octave's Qt version or for MATLAB that use them run unchanged. Each one opens an ordinary RISC OS window, in the desktop font.</p>
@@ -576,7 +578,6 @@ uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
 <h4>Not there yet</h4>
 <table>
 <tr><th>Missing</th><th>What happens</th></tr>
-<tr><td>Saving figures as PDF, SVG or EPS</td><td>PNG and JPEG work (<b>Save PNG</b>, <b>Save as</b>, <code>print</code>, <code>saveas</code>); the vector formats need a library that isn't there yet.</td></tr>
 <tr><td>Java</td><td>Not in this version.</td></tr>
 </table>
 

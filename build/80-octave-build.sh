@@ -13,14 +13,14 @@ make $J liboctave/liboctave.la libinterp/liboctinterp.la libmex/liboctmex.la \
   src/octave_cli-main-cli.o src/octave_cli-octave-build-info.o
 
 D=$RISCOS_DEVKIT
-EXCL=liboctinterp.a:liboctmex.a:libgnu.a:libfftw3.a:libfftw3f.a:libfftw3_threads.a:libfftw3f_threads.a:libglpk.a:libqhull_r.a:libz.a:libarpack.a:libqrupdate.a:libpcre2-8.a:libfreetype.a:libsundials_sunlinsolklu.a:libsundials_ida.a:libsundials_nvecserial.a:libsundials_sunmatrixsparse.a:libsundials_core.a:libumfpack.a:libspqr.a:libcholmod.a:libklu.a:libbtf.a:libccolamd.a:libcamd.a:libcolamd.a:libamd.a:libcxsparse.a:libsuitesparseconfig.a:libpng16.a
+EXCL=liboctinterp.a:liboctmex.a:libgnu.a:libgl2ps.a:libfftw3.a:libfftw3f.a:libfftw3_threads.a:libfftw3f_threads.a:libglpk.a:libqhull_r.a:libz.a:libarpack.a:libqrupdate.a:libpcre2-8.a:libfreetype.a:libsundials_sunlinsolklu.a:libsundials_ida.a:libsundials_nvecserial.a:libsundials_sunmatrixsparse.a:libsundials_core.a:libumfpack.a:libspqr.a:libcholmod.a:libklu.a:libbtf.a:libccolamd.a:libcamd.a:libcolamd.a:libamd.a:libcxsparse.a:libsuitesparseconfig.a:libpng16.a
 $CXX -std=gnu++17 -fPIC -fvisibility=hidden \
   -O2 -mfpu=vfpv3 -mfloat-abi=hard -fstack-clash-protection \
   -o src/octave-cli -rdynamic -Wl,--exclude-libs,$EXCL \
   -Wl,-rpath-link=$RISCOS_TOOLCHAIN/$HOST/lib/mixed-stubs \
   src/octave_cli-main-cli.o src/octave_cli-octave-build-info.o \
   -L$SYS/lib libmex/.libs/liboctmex.a \
-  libinterp/.libs/liboctinterp.a libinterp/.libs/liboctinterp.a -lglpk -lqhull_r \
+  libinterp/.libs/liboctinterp.a libinterp/.libs/liboctinterp.a -lgl2ps -lglpk -lqhull_r \
   liboctave/.libs/liboctave.a -lz liboctave/.libs/liboctave.a \
   -lsundials_sunlinsolklu -lsundials_ida -lsundials_nvecserial -lsundials_sunmatrixsparse \
   -lsundials_core -lumfpack -lspqr -lcholmod -lklu -lbtf -lccolamd -lcamd -lcolamd -lamd \

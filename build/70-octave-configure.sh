@@ -38,4 +38,7 @@ $SRC/octave/configure --build=x86_64-pc-linux-gnu --host=$HOST \
   ac_cv_func_fdopendir=yes gl_cv_func_fdopendir_works=yes ac_cv_func_statvfs=yes \
   CPPFLAGS="-I$SYS/include -I$SYS/include/suitesparse -I$RISCOS_DEVKIT/include" \
   LDFLAGS="-L$SYS/lib"
+# gl2ps's link test can't pass (its GL calls come from EGL at run time), so
+# say it's there; 80-octave-build.sh links -lgl2ps.
+sed -i 's#/\* \#undef HAVE_GL2PS_H \*/#\#define HAVE_GL2PS_H 1#; s#/\* \#undef HAVE_GL2PSLINEJOIN \*/#\#define HAVE_GL2PSLINEJOIN 1#' config.h
 echo "configured in $B"

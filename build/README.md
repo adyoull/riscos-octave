@@ -21,6 +21,7 @@ build/30-fftw.sh                # FFTW double and single
 build/40-pcre2.sh               # PCRE2, and the fast_float headers
 build/50-suitesparse-sundials.sh
 build/60-freetype-libpng.sh
+build/65-gl2ps.sh              # gl2ps, for PDF, EPS, SVG from print
 build/70-octave-configure.sh    # bootstrap with the patched gnulib, configure
 build/80-octave-build.sh        # libraries, link, strip
 build/90-share.sh               # the data tree

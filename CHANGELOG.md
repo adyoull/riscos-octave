@@ -1,5 +1,13 @@
 # Changes
 
+## 11.3.0-riscos3 (12 December 2026)
+Fixes:
+- **The zip now unpacks correctly with SparkFS.** Octave's class folders (such as `@inline`) came out of SparkFS as `=inline`, and Octave then failed at start-up with "'fobj' undefined" errors. They are now in the zip as `_inline`, the name UnixLib and Octave on RISC OS use. This affected the riscos1 and riscos2 zips.
+
+New:
+- **Vector output from `print` and `saveas`:** PDF, EPS, PostScript, SVG and TikZ, through gl2ps 1.4.2 (there is no Ghostscript on RISC OS). Translucent grid lines are mixed with the background in PDF and EPS, and PDF text is aligned as on screen.
+
+
 ## 11.3.0-riscos2 (12 December 2026)
 The desktop front end now does what Octave's own GUI does for scripts.
 

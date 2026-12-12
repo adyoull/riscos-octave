@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos2, 12 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos3, 12 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -34,13 +34,15 @@ What you get
     toolbar buttons, mouse and key callbacks, ginput.
   - A debugger window (breakpoints, Step, Continue) and a variable
     editor (openvar, or double-click in Workspace).
+  - print and saveas to PDF, EPS, PostScript, SVG and TikZ, as well as
+    PNG and JPEG.
   - publish, help and doc; pkg install and load; zip, tar and friends
     through SparkFS.
   - Examples: a climate study's data, complex numbers, signals, a
     figure with controls (uitest) and a function to debug (dbgdemo).
 
 Not yet
-  - PDF and other vector output from print; Java.
+  - Java.
 
 Requirements
   - RISC OS 5 with the shared library support (!SharedLibs, SOManager).

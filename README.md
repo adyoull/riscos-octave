@@ -2,7 +2,7 @@
 
 A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
 
-**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos2.zip` with SparkFS or another unzipper that keeps RISC OS filetypes, then double-click `!Octave`.
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos3.zip` with SparkFS or another unzipper that keeps RISC OS filetypes, then double-click `!Octave`.
 
 ![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
 
@@ -19,7 +19,7 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
   - FFTs (FFTW), sparse matrices (SuiteSparse) and DAE solvers (SUNDIALS IDA);
   - optimisation (GLPK), Qhull and ARPACK;
   - classdef classes, strings, cells and structs.
-- Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them as PNG or JPEG.
+- Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them as PNG or JPEG, or as PDF, EPS, PostScript, SVG or TikZ (`print -dpdf`, through gl2ps).
 - Console, Files, Workspace, Command History and Help windows, each with a toolbar.
 - Dialog boxes from scripts: `questdlg`, `inputdlg`, `listdlg`, `msgbox`, `errordlg`, `waitbar`, `uigetfile`, `uiputfile` and `uigetdir`.
 - Controls in figures: `uicontrol` (every style), `uipanel`, `uibuttongroup`, `uimenu`, `uicontextmenu`, `uitable`, toolbar buttons, mouse and key callbacks, `ginput`.
@@ -29,7 +29,6 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
 - A user guide (HTML, in `!Octave.Guide`).
 
 Not yet working:
-- PDF and other vector output;
 - Java.
 
 ## Requirements

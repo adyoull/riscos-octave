@@ -1,0 +1,150 @@
+From 4ae4f766176a291919e137c4dea76a47039ddd34 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 20:30:26 +0200
+Subject: [PATCH] RISC OS: PDF, EPS, PostScript, SVG and TikZ output from print
+ through gl2ps
+
+- The riscos toolkit's print_figure draws the figure through gl2ps
+  (OpenGL feedback mode) at the figure's size.  print hands over
+  '| cat > "NAME"'; there is no cat on RISC OS, so gl2ps writes NAME.
+- __opengl_print__ on RISC OS sends -dpdf, -deps/-depsc, -dps, -dsvg and
+  -dtikz straight to gl2ps (no Ghostscript, epstool or svgconvert).
+- PDF has no text alignment: render_text gives gl2ps the bottom left
+  corner of each string (gl2psTextOptColorBL), so right-aligned tick
+  labels no longer run into the axes.
+
+gl2ps 1.4.2 is linked statically, with its GL calls fetched from EGL.
+
+---
+ libinterp/corefcn/gl2ps-print.cc             | 14 +++++++
+ libinterp/corefcn/riscos-toolkit.cc          | 43 ++++++++++++++++++--
+ scripts/plot/util/private/__opengl_print__.m | 26 ++++++++++++
+ 3 files changed, 79 insertions(+), 4 deletions(-)
+
+diff --git a/libinterp/corefcn/gl2ps-print.cc b/libinterp/corefcn/gl2ps-print.cc
+index 181a62b..e4515ea 100644
+--- a/libinterp/corefcn/gl2ps-print.cc
++++ b/libinterp/corefcn/gl2ps-print.cc
+@@ -1202,6 +1202,20 @@ gl2ps_renderer::render_text (const std::string& txt,
+         gl2psSpecial (GL2PS_EPS, elt.c_str ());
+ 
+     }
++  else if (m_term.find ("pdf") != std::string::npos)
++    {
++      // PDF has no text alignment: give gl2ps the bottom left corner of
++      // the text, as the screen renderer places it (anchor + bbox offset),
++      // so right-aligned tick labels don't run into the axes.
++      GLfloat pos[4] = { 0, 0, 0, 1 };
++      GLfloat col[4] = { 0, 0, 0, 1 };
++      m_glfcns.glGetFloatv (GL_CURRENT_RASTER_POSITION, pos);
++      m_glfcns.glGetFloatv (GL_CURRENT_RASTER_COLOR, col);
++      GL2PSrgba rgba = { col[0], col[1], col[2], col[3] };
++      gl2psTextOptColorBL (str.c_str (), m_fontname.c_str (), m_fontsize,
++                           alignment_to_mode (ha, va), rotation, rgba,
++                           pos[0] + bbox(0), pos[1] + bbox(1));
++    }
+   else
+     gl2psTextOpt (str.c_str (), m_fontname.c_str (), m_fontsize,
+                   alignment_to_mode (ha, va), rotation);
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 8b165e5..f117f72 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -38,6 +38,7 @@
+ #include "error.h"
+ #include "errwarn.h"
+ #include "gl-render.h"
++#include "gl2ps-print.h"
+ #include "graphics.h"
+ #include "graphics-toolkit.h"
+ #include "gtk-manager.h"
+@@ -3216,11 +3217,45 @@ public:
+       destroy_window (go.get_handle ().value ());
+   }
+ 
+-  void print_figure (const graphics_object&, const std::string& term,
+-                     const std::string&, const std::string&) const
++  // Vector output (PDF, EPS, PS, SVG, TikZ) through gl2ps.  print hands
++  // over "| cat > \"NAME\"": there is no cat on RISC OS, so gl2ps writes
++  // the file itself.  Plain opengl_functions here: gl2ps does dashed
++  // lines itself, from the stipple state.
++  void print_figure (const graphics_object& go, const std::string& term,
++                     const std::string& file_cmd, const std::string&) const
+   {
+-    error ("print: %s output needs gl2ps, not yet in this build; "
+-           "use a raster format such as -dpng", term.c_str ());
++    graphics_object fig = go.get_ancestor ("figure");
++    if (! fig)
++      error ("print: no figure to print");
++
++    std::string name = file_cmd;
++    if (! name.empty () && name[0] == '|')
++      {
++        std::string cmd = name.substr (1);
++        std::size_t b = cmd.find_first_not_of (" ");
++        std::size_t gt = cmd.find ('>');
++        if (b == std::string::npos || cmd.compare (b, 3, "cat") != 0
++            || gt == std::string::npos)
++          error ("print: can't run \"%s\" on RISC OS", cmd.c_str ());
++        name = cmd.substr (gt + 1);
++        std::size_t s = name.find_first_not_of (" ");
++        std::size_t e = name.find_last_not_of (" ");
++        name = (s == std::string::npos ? "" : name.substr (s, e - s + 1));
++        if (name.size () >= 2 && name.front () == '"' && name.back () == '"')
++          name = name.substr (1, name.size () - 2);
++      }
++    if (name.empty ())
++      error ("print: no file name");
++
++    figure::properties& fp
++      = dynamic_cast<figure::properties&> (fig.get_properties ());
++    Matrix bb = fp.get_boundingbox (true);
++    int w = std::max (1, static_cast<int> (bb(2) + 0.5));
++    int h = std::max (1, static_cast<int> (bb(3) + 0.5));
++    riscos_egl::instance ().make_current (w, h);
++
++    opengl_functions glfcns;
++    gl2ps_print (glfcns, fig, name, term);
+   }
+ 
+   uint8NDArray get_pixels (const graphics_object& go) const
+diff --git a/scripts/plot/util/private/__opengl_print__.m b/scripts/plot/util/private/__opengl_print__.m
+index c8f062b..3e29bfb 100644
+--- a/scripts/plot/util/private/__opengl_print__.m
++++ b/scripts/plot/util/private/__opengl_print__.m
+@@ -41,6 +41,32 @@ function opts = __opengl_print__ (opts)
+ 
+   gl2ps_device = {};
+   pipeline = {};
++
++  ## RISC OS: no Ghostscript, epstool or svgconvert.  gl2ps writes PDF,
++  ## EPS, PostScript, SVG and TikZ itself, straight to the file.
++  if (! isempty (strfind (computer (), "riscos")))
++    switch (lower (opts.devopt))
++      case {"pdf", "pdfwrite"}
++        dev = "pdf";
++      case {"eps", "eps2", "epsc", "epsc2", "epswrite", "eps2write"}
++        dev = "eps";
++      case {"ps", "ps2", "psc", "psc2", "pswrite", "ps2write"}
++        dev = "ps";
++      case "svg"
++        dev = "svg";
++      case "tikz"
++        dev = "pgf";
++      otherwise
++        error (sprintf ("print:no%soutput", opts.devopt),
++               "print: %s output is not available on RISC OS; use -dpdf, -deps, -dsvg or a raster format such as -dpng",
++               upper (opts.devopt));
++    endswitch
++    opts.pipeline = {sprintf('cat > "%s"', opts.name)};
++    __check_rendering_capability__ ("print", opts.figure);
++    drawnow (dev, ["| " opts.pipeline{1}]);
++    return;
++  endif
++
+   switch (lower (opts.devopt))
+     case {"eps", "eps2", "epsc", "epsc2"}
+       ## format GL2PS_EPS
+-- 
+2.43.0
+

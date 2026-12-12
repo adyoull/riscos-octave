@@ -29,6 +29,8 @@ Built into the program (each licence is in the file of that name):
                        (C) 2019 The FreeType Project, www.freetype.org;
                        all rights reserved)
   libpng 1.6.37        libpng licence: libpng
+  gl2ps 1.4.2          GL2PS licence or LGPL v2 or later: gl2ps
+                       (with small RISC OS changes, in the source)
   fast_float 9.0.0     MIT: fast_float
   stb_image 2.34,      public domain or MIT: stb
   stb_image_write 1.19

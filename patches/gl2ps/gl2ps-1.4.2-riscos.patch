@@ -1,0 +1,67 @@
+--- a/gl2ps.c
++++ b/gl2ps.c
+@@ -899,7 +899,9 @@
+   if (setblpos) {
+     prim->verts[1].xyz[0] = blx;
+     prim->verts[1].xyz[1] = bly;
+-    prim->verts[1].xyz[2] = 0;
++    /* RISC OS port: at the anchor's depth, so 3D sorting places the text
++       by its anchor (it was 0, which put it in front of everything). */
++    prim->verts[1].xyz[2] = pos[2];
+   }
+   prim->culled = 0;
+   prim->offset = 0;
+@@ -1008,6 +1010,24 @@
+   }
+ }
+ 
++/* RISC OS port: PostScript, EPS and PDF lines have no transparency, so a
++   translucent line (Octave's grid lines, with "gridalpha" 0.15) came out
++   at full strength.  Mix its colour with the background instead.  SVG
++   keeps the alpha (stroke-opacity). */
++static void gl2psFlattenLineAlpha(GL2PSvertex *v)
++{
++  int k;
++  GLfloat a;
++  if(!v || !gl2ps || gl2ps->format == GL2PS_SVG)
++    return;
++  a = v->rgba[3];
++  if(a >= 1.0F || a < 0.0F)
++    return;
++  for(k = 0; k < 3; k++)
++    v->rgba[k] = a * v->rgba[k] + (1.0F - a) * gl2ps->bgcolor[k];
++  v->rgba[3] = 1.0F;
++}
++
+ static void gl2psAssignTriangleProperties(GL2PStriangle *t)
+ {
+   /* int i; */
+@@ -1334,7 +1354,9 @@
+     d[i] = gl2psComparePointPlane(prim->verts[i].xyz, plane);
+   }
+ 
+-  if(prim->numverts < 2){
++  /* RISC OS port: text placed by its bottom left corner has two vertices
++     (anchor and corner); it is still one point and must not be split. */
++  if(prim->numverts < 2 || prim->type == GL2PS_TEXT){
+     return 0;
+   }
+   else{
+@@ -1370,6 +1392,8 @@
+ 
+   switch(prim->type){
+   case GL2PS_POINT :
++  case GL2PS_TEXT :  /* RISC OS port: a text is one point, even with its
++                        bottom left corner as a second vertex */
+     if(d[0] > GL2PS_EPSILON)       type = GL2PS_IN_BACK_OF;
+     else if(d[0] < -GL2PS_EPSILON) type = GL2PS_IN_FRONT_OF;
+     else                           type = GL2PS_COINCIDENT;
+@@ -2329,6 +2353,8 @@
+       i = gl2psGetVertex(&vertices[1], current);
+       current += i;
+       used    -= i;
++      gl2psFlattenLineAlpha(&vertices[0]);
++      gl2psFlattenLineAlpha(&vertices[1]);
+       gl2psAddPolyPrimitive(GL2PS_LINE, 2, vertices, 0, 0.0, 0.0,
+                             pattern, factor, lwidth, lcap, ljoin, 0);
+       break;
