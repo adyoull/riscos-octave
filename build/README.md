@@ -1,9 +1,9 @@
 # Building Octave for RISC OS
 
-The scripts cross-compile on an x86-64 Linux machine. They were written from the commands used for 11.3.0-riscos1. Each step was run in turn while porting, but the scripts have not been run end to end on a clean machine as one sequence. If a step fails, its log and the matching section here should show why.
+The scripts cross-compile on an x86-64 Linux machine. They were written from the commands used for 11.3.0-riscos1 and riscos2. Each step was run in turn while porting, but the scripts have not been run end to end on a clean machine as one sequence. If a step fails, its log and the matching section here should show why.
 
 ## What you need
-- **riscos-crossdev 1.15-mwc4** (GCC 10.2, with gfortran), built and installed, with **UnixLib 5.0.3.13-rc64** (`libunixlib.a` and headers) installed into it.
+- **riscos-crossdev 1.15-mwc4** (GCC 10.2, with gfortran), built and installed, with **UnixLib 5.0.3.13** (`libunixlib.a` and headers) installed into it.
 - A **riscos-crossdev checkout**, for `cmake/riscos.cmake`.
 - The **riscos-mesa devkit 20.3.5-27**:
   - its `include` and `lib/shared` provide EGL, GLU and MesaGPU;
@@ -33,4 +33,4 @@ build/95-package.sh             # !Octave and the zip, in $W/out
 - **FreeType and libpng:** the release used the static copies from the riscos-gtk-sdk sysroot (dev build 2d69841-mwc2). Those are FreeType 2.10.1 with zlib and PNG support (no bzip2 or HarfBuzz) and libpng 1.6.37. `60-freetype-libpng.sh` builds the same versions with the same options.
 - **`stb_image` and `stb_image_write`** (public domain) are in the patched Octave tree, under `libinterp/corefcn/riscos-stb`.
 - **The data tree** gets the filetype Text (`,fff`) for every file, so the zip keeps the names Octave looks for.
-- **No network?** Each release also carries `riscos-octave-11.3.0-riscos1-sources.tar.xz`. It holds every source above at the right version, with the patches already applied. Unpack it as `$W/src` and skip `fetch-sources.sh`.
+- **No network?** Each release also carries `riscos-octave-11.3.0-riscosN-sources.tar.xz`. It holds every source above at the right version, with the patches already applied. Unpack it as `$W/src` and skip `fetch-sources.sh`.

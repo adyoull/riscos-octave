@@ -1,0 +1,50 @@
+From 7201b5ca2c3845c8900f3d7f01ba0e0aae06c828 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 09:47:15 +0200
+Subject: [PATCH 51/52] RISC OS: re-read the current and user folders on every
+ load path update
+
+FileCore and SDFS don't change a directory's date stamp when a file is
+added, so Octave's time check never saw a new .m file, even after
+rehash.  Folders outside OCTAVE_HOME (and the current folder) are now
+read again each time; Octave's own folders keep the time check.
+
+---
+ libinterp/corefcn/load-path.cc | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/libinterp/corefcn/load-path.cc b/libinterp/corefcn/load-path.cc
+index 0fb3814..22860bf 100644
+--- a/libinterp/corefcn/load-path.cc
++++ b/libinterp/corefcn/load-path.cc
+@@ -1436,6 +1436,27 @@ load_path::dir_info::update ()
+       return false;
+     }
+ 
++#if defined (__riscos__)
++  // RISC OS filing systems (FileCore, SDFS) don't change a directory's
++  // date stamp when a file is added to it, so the time check below never
++  // sees new files.  Read the folder again every time for the current
++  // folder and the user's own folders; Octave's own (under OCTAVE_HOME)
++  // only change when Octave is updated, and there are hundreds of them.
++  {
++    std::string home = config::octave_home ();
++    std::string msg;
++    std::string abs_name = sys::canonicalize_file_name (m_dir_name, msg);
++    if (abs_name.empty ())
++      abs_name = m_dir_name;
++    if (m_is_relative || home.empty ()
++        || abs_name.compare (0, home.size (), home) != 0)
++      {
++        initialize ();
++        return true;
++      }
++  }
++#endif
++
+   if (m_is_relative)
+     {
+       try
+-- 
+2.43.0
+

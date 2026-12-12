@@ -1,0 +1,1282 @@
+From 01a5f1389ebf076b0f0e1093b876df6f32bb79f5 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:15:45 +0200
+Subject: [PATCH 45/52] RISC OS: dialog boxes (questdlg, inputdlg, listdlg,
+ uigetfile, uiputfile, uigetdir, msgbox)
+
+riscos_wimp gets a general dialog box: message text with a Wimp sprite,
+writable fields, a list (Select, Adjust to add, double-click for OK), a
+file part and a row of buttons.  run_dialog waits for an answer, polling
+the Wimp; show_dialog returns at once.
+
+- The desktop's interpreter_events answers have_dialogs and the four
+  dialog calls, so questdlg, inputdlg, listdlg and the file functions use
+  them.
+- Files are RISC OS style: drop a file or folder from the Filer on the
+  box, or type a name; uiputfile's box has a file icon to drag to a Filer
+  window (DataSave/DataSaveAck), and an Open folder button.
+- msgbox (and errordlg, warndlg, helpdlg) shows a Wimp box that doesn't
+  wait; its handle is an invisible figure deleted when the box goes, so
+  uiwait works.
+- Figures with toolbar "none" (or "auto" with no menu bar), as waitbar
+  makes, get no figure toolbar.
+
+---
+ libinterp/corefcn/riscos-desktop.cc | 295 +++++++++++
+ libinterp/corefcn/riscos-toolkit.cc |   9 +-
+ liboctave/util/riscos-wimp.cc       | 782 ++++++++++++++++++++++++++++
+ liboctave/util/riscos-wimp.h        |  49 ++
+ scripts/gui/msgbox.m                |   9 +-
+ 5 files changed, 1141 insertions(+), 3 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index 376d8ab..464bc83 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -15,12 +15,15 @@
+ #endif
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <fstream>
++#include <list>
+ #include <memory>
+ #include <sstream>
+ #include <string>
+ #include <vector>
+ 
++#include "cmd-edit.h"
+ #include "file-ops.h"
+ #include "lo-sysdep.h"
+ #include "oct-sysdep.h"
+@@ -34,6 +37,8 @@
+ #include "error.h"
+ #include "event-manager.h"
+ #include "interpreter.h"
++#include "interpreter-private.h"
++#include "quit.h"
+ #include "ov.h"
+ #include "ovl.h"
+ #include "syminfo.h"
+@@ -241,6 +246,196 @@ public:
+ 
+   riscos_events (interpreter& interp) : m_interp (interp) { }
+ 
++  // ---- dialog boxes (questdlg, inputdlg, listdlg, uigetfile ...) ----
++
++  bool have_dialogs () const { return true; }
++
++  std::string
++  question_dialog (const std::string& msg, const std::string& title,
++                   const std::string& btn1, const std::string& btn2,
++                   const std::string& btn3, const std::string& btndef)
++  {
++    riscos_wimp::dialog_spec s;
++    s.title = title;
++    s.message = msg;
++    s.sprite = "question";
++    s.buttons.push_back (btn1);
++    if (! btn2.empty ())
++      s.buttons.push_back (btn2);
++    if (! btn3.empty ())
++      s.buttons.push_back (btn3);
++    s.default_button = 0;
++    for (std::size_t k = 0; k < s.buttons.size (); k++)
++      if (s.buttons[k] == btndef)
++        s.default_button = static_cast<int> (k);
++    s.cancel_button = -1;                      // Escape, close: ""
++    riscos_wimp::dialog_result r = riscos_wimp::run_dialog (s);
++    if (r.button < 0 || r.button >= static_cast<int> (s.buttons.size ()))
++      return "";
++    return s.buttons[r.button];
++  }
++
++  std::list<std::string>
++  input_dialog (const std::list<std::string>& prompt,
++                const std::string& title, const std::list<float>& nr,
++                const std::list<float>& nc,
++                const std::list<std::string>& defaults)
++  {
++    octave_unused_parameter (nr);
++    riscos_wimp::dialog_spec s;
++    s.title = title;
++    s.field_labels.assign (prompt.begin (), prompt.end ());
++    s.field_values.assign (defaults.begin (), defaults.end ());
++    s.field_values.resize (s.field_labels.size ());
++    for (float c : nc)
++      s.field_chars.push_back (std::max (static_cast<int> (c), 30));
++    s.buttons = { "Cancel", "OK" };
++    s.default_button = 1;
++    s.cancel_button = 0;
++    riscos_wimp::dialog_result r = riscos_wimp::run_dialog (s);
++    if (r.button != 1)
++      return std::list<std::string> ();
++    return std::list<std::string> (r.fields.begin (), r.fields.end ());
++  }
++
++  std::pair<std::list<int>, int>
++  list_dialog (const std::list<std::string>& list, const std::string& mode,
++               int, int, const std::list<int>& initial,
++               const std::string& name, const std::list<std::string>& prompt,
++               const std::string& ok_string, const std::string& cancel_string)
++  {
++    riscos_wimp::dialog_spec s;
++    s.title = name;
++    for (auto& p : prompt)
++      s.message += (s.message.empty () ? "" : "\n") + p;
++    s.list.assign (list.begin (), list.end ());
++    s.list_multiple = (mode == "multiple");
++    for (int k : initial)
++      s.list_selected.push_back (k - 1);
++    s.buttons = { cancel_string.empty () ? "Cancel" : cancel_string,
++                  ok_string.empty () ? "OK" : ok_string };
++    s.default_button = 1;
++    s.cancel_button = 0;
++    riscos_wimp::dialog_result r = riscos_wimp::run_dialog (s);
++    std::list<int> sel;
++    if (r.button != 1)
++      return std::pair<std::list<int>, int> (sel, 0);
++    for (int k : r.selected)
++      sel.push_back (k + 1);
++    return std::pair<std::list<int>, int> (sel, 1);
++  }
++
++  std::list<std::string>
++  file_dialog (const filter_list& filter, const std::string& title,
++               const std::string& filename, const std::string& dirname,
++               const std::string& multimode)
++  {
++    riscos_wimp::dialog_spec s;
++    s.title = title;
++    std::string dir = dirname.empty () ? sys::env::get_current_directory ()
++                                       : dirname;
++    std::string name = filename;
++    std::size_t sl = name.rfind ('/');
++    if (sl != std::string::npos)
++      {
++        dir = name.substr (0, sl);
++        name = name.substr (sl + 1);
++      }
++    while (dir.size () > 1 && dir.back () == '/')
++      dir.pop_back ();
++    s.folder = dir;
++    if (multimode == "dir")
++      {
++        s.file_mode = 3;
++        s.field_values.push_back (dir);
++        s.buttons = { "Cancel", "Choose" };
++      }
++    else if (multimode == "create")
++      {
++        s.file_mode = 2;
++        s.field_values.push_back (name);
++        s.filetype = filetype_for (name, filter);
++        s.buttons = { "Cancel", "Save" };
++      }
++    else
++      {
++        s.file_mode = 1;
++        s.file_multiple = (multimode == "on");
++        s.field_values.push_back (name.empty () ? "" : dir + '/' + name);
++        s.buttons = { "Cancel", "Open" };
++        // The kinds of file wanted (not "All files").
++        std::string kinds;
++        for (auto& f : filter)
++          {
++            if (f.first.empty () || f.first == "*" || f.first == "*.*")
++              continue;
++            std::string k = f.second.empty () ? f.first : f.second;
++            kinds += (kinds.empty () ? "" : "; ") + k;
++          }
++        if (! kinds.empty ())
++          s.message = "Files wanted: " + kinds;
++      }
++    s.default_button = 1;
++    s.cancel_button = 0;
++    riscos_wimp::dialog_result r = riscos_wimp::run_dialog (s);
++    std::list<std::string> out;
++    if (r.button != 1 || r.files.empty ())
++      return { "", "", "0" };
++    if (s.file_mode == 3)
++      {
++        std::string d = r.files.front ();
++        while (d.size () > 1 && d.back () == '/')
++          d.pop_back ();
++        std::size_t p = d.rfind ('/');
++        out.push_back (p == std::string::npos ? d : d.substr (p + 1));
++        out.push_back (d);
++        out.push_back ("1");
++        return out;
++      }
++    std::string folder;
++    for (auto& f : r.files)
++      {
++        std::size_t p = f.rfind ('/');
++        if (folder.empty ())
++          folder = (p == std::string::npos ? "" : f.substr (0, p + 1));
++        out.push_back (p == std::string::npos ? f : f.substr (p + 1));
++      }
++    out.push_back (folder);
++    out.push_back ("1");
++    return out;
++  }
++
++  // The RISC OS filetype for a file being saved: by its extension, or the
++  // first filter's.
++  static int
++  filetype_for (const std::string& name, const filter_list& filter)
++  {
++    std::string ext;
++    std::size_t d = name.rfind ('.');
++    if (d != std::string::npos)
++      ext = name.substr (d + 1);
++    else if (! filter.empty ())
++      {
++        const std::string& f = filter.front ().first;
++        std::size_t e = f.rfind ('.');
++        if (e != std::string::npos)
++          ext = f.substr (e + 1, f.find_first_of (";, ", e) - e - 1);
++      }
++    for (auto& c : ext)
++      c = std::tolower (static_cast<unsigned char> (c));
++    if (ext == "png") return 0xB60;
++    if (ext == "jpg" || ext == "jpeg") return 0xC85;
++    if (ext == "bmp") return 0x69C;
++    if (ext == "gif") return 0x695;
++    if (ext == "csv") return 0xDFE;
++    if (ext == "html" || ext == "htm") return 0xFAF;
++    if (ext == "pdf") return 0xADF;
++    if (ext == "zip") return 0xA91;
++    if (ext == "mat" || ext == "dat" || ext == "bin" || ext == "ofig")
++      return 0xFFD;
++    return 0xFFF;
++  }
++
+   // ---- windows ----
+ 
+   void create_windows ()
+@@ -842,6 +1037,105 @@ private:
+ 
+ #endif
+ 
++#if defined (__riscos)
++
++// msgbox's boxes: each has an invisible figure as its handle (uiwait and
++// close work on it); it is deleted when the box goes, at a safe moment
++// (between commands, or in waitfor's loop).
++static std::vector<double> s_msgbox_gone;
++
++static void
++delete_gone_msgboxes ()
++{
++  if (s_msgbox_gone.empty ())
++    return;
++  std::vector<double> gone;
++  gone.swap (s_msgbox_gone);
++  interpreter& interp = __get_interpreter__ ();
++  for (double h : gone)
++    {
++      try
++        {
++          octave_value_list r = interp.feval ("ishghandle", ovl (h), 1);
++          if (r.length () > 0 && r(0).is_true ())
++            interp.feval ("delete", ovl (h), 0);
++        }
++      catch (const execution_exception&)
++        {
++          interp.recover_from_exception ();
++        }
++    }
++}
++
++static int
++msgbox_event_hook ()
++{
++  delete_gone_msgboxes ();
++  return 0;
++}
++
++#endif
++
++DEFMETHOD (__riscos_msgbox__, interp, args, ,
++           doc: /* -*- texinfo -*-
++@deftypefn {} {@var{h} =} __riscos_msgbox__ (@var{msg}, @var{title}, @var{icon})
++Undocumented internal function: msgbox on the RISC OS desktop.
++@end deftypefn */)
++{
++#if defined (__riscos)
++  if (args.length () != 3 || ! riscos_wimp::active ())
++    return ovl (Matrix ());
++  std::string msg = args(0).xstring_value ("__riscos_msgbox__: MSG must be a string");
++  std::string title = args(1).xstring_value ("__riscos_msgbox__: TITLE must be a string");
++  std::string icon = args(2).is_string () ? args(2).string_value () : "custom";
++
++  static bool hooked = false;
++  if (! hooked)
++    {
++      hooked = true;
++      riscos_wimp::add_idle (delete_gone_msgboxes);
++      command_editor::add_event_hook (msgbox_event_hook);
++    }
++
++  // The handle: an invisible figure that doesn't become the current one.
++  octave_value cf = interp.feval ("get", ovl (0.0, "currentfigure"), 1)(0);
++  octave_value_list fr
++    = interp.feval ("figure", ovl ("visible", "off", "handlevisibility", "off",
++                                   "integerhandle", "off", "tag", "__dialog__",
++                                   "name", title), 1);
++  double h = fr.length () > 0 ? fr(0).double_value () : 0;
++  try
++    {
++      interp.feval ("set", ovl (0.0, "currentfigure", cf), 0);
++    }
++  catch (const execution_exception&)
++    {
++      interp.recover_from_exception ();
++    }
++
++  riscos_wimp::dialog_spec s;
++  s.title = title.empty () ? std::string ("Message") : title;
++  s.message = msg;
++  if (icon == "error")
++    s.sprite = "error";
++  else if (icon == "warn")
++    s.sprite = "warning";
++  else if (icon == "help")
++    s.sprite = "information";
++  s.buttons = { "OK" };
++  s.default_button = 0;
++  s.cancel_button = 0;
++  if (! riscos_wimp::show_dialog (s, [h] (int)
++                                  { s_msgbox_gone.push_back (h); }))
++    s_msgbox_gone.push_back (h);
++  return ovl (h);
++#else
++  octave_unused_parameter (interp);
++  octave_unused_parameter (args);
++  return ovl (Matrix ());
++#endif
++}
++
+ DEFMETHOD (__riscos_desktop__, interp, , ,
+            doc: /* -*- texinfo -*-
+ @deftypefn {} {} __riscos_desktop__ ()
+@@ -860,6 +1154,7 @@ the interpreter (workspace, history and file windows).
+ 
+   event_manager& evmgr = interp.get_event_manager ();
+   evmgr.connect_link (ev);
++  evmgr.install_qt_event_handlers (ev);        // have_dialogs and the dialogs
+   evmgr.enable ();
+   evmgr.set_history ();
+   evmgr.set_workspace ();
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index ac65bc3..fcacd37 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -948,8 +948,13 @@ create_window (double h, const figure::properties& fp)
+ 
+   figure_title (fp, h, fw.title, sizeof (fw.title));
+ 
++  // No toolbar when the figure asks for none (waitbar, dialog figures):
++  // toolbar "none", or "auto" with no menu bar, as in Qt.
++  std::string tb = fp.get_toolbar ();
++  bool want_bar = ! (tb == "none" || (tb == "auto" && fp.get_menubar () == "none"));
++
+   int area[4];
+-  visible_area (fp, area, k_fig_bar);
++  visible_area (fp, area, want_bar ? k_fig_bar : 0);
+ 
+   int def[22];
+   std::memset (def, 0, sizeof (def));
+@@ -978,7 +983,7 @@ create_window (double h, const figure::properties& fp)
+     }
+ 
+   fw.surface = riscos_egl::instance ().window_surface (fw.handle);
+-  fw.bar = make_figure_toolbar (h, fw.handle);
++  fw.bar = want_bar ? make_figure_toolbar (h, fw.handle) : 0;
+ 
+   riscos_wimp::add_window (fw.handle, [h] (int reason, int *block)
+                            { return window_event (h, reason, block); });
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index d049492..8d8e7ae 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -2479,6 +2479,786 @@ add_idle (const std::function<void ()>& f)
+   s_idle.push_back (f);
+ }
+ 
++// ---- Dialog boxes ----
++
++static std::string
++from_latin1 (const char *s)
++{
++  std::string out;
++  for (; *s; s++)
++    {
++      unsigned char c = *s;
++      if (c < 0x80)
++        out.push_back (static_cast<char> (c));
++      else
++        {
++          out.push_back (static_cast<char> (0xC0 | (c >> 6)));
++          out.push_back (static_cast<char> (0x80 | (c & 0x3F)));
++        }
++    }
++  return out;
++}
++
++static int
++text_width (const std::string& s)
++{
++  int w = 0;
++  if (s.empty ())
++    return 0;
++  if (_swix (Wimp_TextOp, _INR (0, 2) | _OUT (0), 1, s.c_str (), 0, &w) || w <= 0)
++    w = static_cast<int> (s.size ()) * 16;
++  return w;
++}
++
++// Split text into lines no wider than MAXW (OS units), at spaces.
++static std::vector<std::string>
++wrap_text (const std::string& text, int maxw)
++{
++  std::vector<std::string> out;
++  std::size_t p = 0;
++  while (p <= text.size ())
++    {
++      std::size_t e = text.find ('\n', p);
++      if (e == std::string::npos)
++        e = text.size ();
++      std::string para = to_latin1 (text.substr (p, e - p));
++      while (text_width (para) > maxw)
++        {
++          // The longest start that fits, ended at a space if there is one.
++          std::size_t n = para.size ();
++          while (n > 1 && text_width (para.substr (0, n)) > maxw)
++            n = n * 9 / 10;
++          std::size_t sp = para.rfind (' ', n);
++          std::size_t cut = (sp != std::string::npos && sp > 0) ? sp : n;
++          out.push_back (para.substr (0, cut));
++          para.erase (0, cut);
++          while (! para.empty () && para[0] == ' ')
++            para.erase (0, 1);
++        }
++      out.push_back (para);
++      if (e == text.size ())
++        break;
++      p = e + 1;
++    }
++  while (! out.empty () && out.back ().empty ())
++    out.pop_back ();
++  return out;
++}
++
++struct dialog_box
++{
++  int handle = 0;
++  dialog_spec spec;
++  char title[256] = "";
++  std::deque<std::vector<char>> bufs;
++  std::vector<int> field_icons;        // the fields (with the file field last)
++  std::vector<int> list_icons;
++  std::vector<bool> list_on;
++  std::vector<int> button_icons;
++  int file_field = -1;                 // index into field_icons
++  int file_icon = -1;                  // save: the icon to drag
++  int count_icon = -1;                 // open, several: "3 files"
++  int folder_button = -1;
++  int select_all_button = -1;
++  std::vector<std::string> files;
++  int save_ref = 0;
++  bool done = false;
++  int button = -1;
++  dialog_result result;
++  std::function<void (int)> on_done;   // show_dialog
++};
++
++static std::map<int, dialog_box *> s_dialogs;
++static bool s_dialog_hook = false;
++
++static int
++dialog_icon (dialog_box& b, int x0, int y0, int x1, int y1, unsigned flags,
++             const std::string& text, const char *valid, std::size_t cap = 0)
++{
++  b.bufs.emplace_back (std::max (cap, text.size () + 1), '\0');
++  std::vector<char>& buf = b.bufs.back ();
++  std::memcpy (buf.data (), text.c_str (), text.size ());
++  int ib[9];
++  ib[0] = b.handle;
++  ib[1] = x0; ib[2] = y0; ib[3] = x1; ib[4] = y1;
++  ib[5] = static_cast<int> (flags);
++  ib[6] = reinterpret_cast<int> (buf.data ());
++  if (flags & 2)                               // a sprite: name, area, length
++    {
++      ib[7] = 1;
++      ib[8] = static_cast<int> (text.size ());
++    }
++  else
++    {
++      b.bufs.emplace_back (valid, valid + std::strlen (valid) + 1);
++      ib[7] = reinterpret_cast<int> (b.bufs.back ().data ());
++      ib[8] = static_cast<int> (buf.size ());
++    }
++  int icon = -1;
++  if (_swix (Wimp_CreateIcon, _IN (1) | _OUT (0), ib, &icon))
++    return -1;
++  return icon;
++}
++
++static char *
++icon_text (dialog_box& b, int icon)
++{
++  int ib[10];
++  ib[0] = b.handle;
++  ib[1] = icon;
++  if (_swix (Wimp_GetIconState, _IN (1), ib))
++    return nullptr;
++  return reinterpret_cast<char *> (ib[7]);
++}
++
++static void
++set_icon_text (dialog_box& b, int icon, const std::string& text)
++{
++  int ib[10];
++  ib[0] = b.handle;
++  ib[1] = icon;
++  if (_swix (Wimp_GetIconState, _IN (1), ib))
++    return;
++  char *buf = reinterpret_cast<char *> (ib[7]);
++  int len = ib[9];
++  std::snprintf (buf, len, "%s", to_latin1 (text).c_str ());
++  int sb[4] = { b.handle, icon, 0, 0 };
++  _swix (Wimp_SetIconState, _IN (1), sb);      // redraw it
++  int cb[6];
++  if (! _swix (Wimp_GetCaretPosition, _IN (1), cb)
++      && cb[0] == b.handle && cb[1] == icon)
++    _swix (Wimp_SetCaretPosition, _INR (0, 5), b.handle, icon, -1, -1, -1,
++           static_cast<int> (std::strlen (buf)));
++}
++
++static void
++select_list_item (dialog_box& b, int k, bool on)
++{
++  b.list_on[k] = on;
++  int sb[4] = { b.handle, b.list_icons[k], on ? (1 << 21) : 0, 1 << 21 };
++  _swix (Wimp_SetIconState, _IN (1), sb);
++}
++
++static void
++dialog_caret (dialog_box& b)
++{
++  if (! b.field_icons.empty ())
++    {
++      int icon = b.field_icons[0];
++      const char *t = icon_text (b, icon);
++      _swix (Wimp_SetCaretPosition, _INR (0, 5), b.handle, icon, -1, -1, -1,
++             t ? static_cast<int> (std::strlen (t)) : 0);
++    }
++  else                                         // invisible: keys come to us
++    _swix (Wimp_SetCaretPosition, _INR (0, 5), b.handle, -1, 0, 0,
++           (1 << 25) | 40, 0);
++}
++
++// A typed file name: a RISC OS name, an absolute Unix one, or a name in
++// the box's folder.
++static std::string
++typed_path (const dialog_box& b, const std::string& t)
++{
++  if (t.empty ())
++    return t;
++  if (t[0] != '/' && (t.find (':') != std::string::npos || t[0] == '$'
++                      || t[0] == '<' || t[0] == '@' || t[0] == '&'))
++    {
++      char ux[1024];
++      if (__unixify_std (t.c_str (), ux, sizeof (ux),
++                         __RISCOSIFY_FILETYPE_NOTSPECIFIED))
++        return ux;
++      return t;
++    }
++  if (t[0] == '/' || b.spec.folder.empty ())
++    return t;
++  std::string d = b.spec.folder;
++  if (d.back () != '/')
++    d += '/';
++  return d + t;
++}
++
++static void
++finish_dialog (dialog_box& b, int button)
++{
++  if (b.done)
++    return;
++  bool cancel = (button < 0 || button == b.spec.cancel_button);
++  dialog_result& r = b.result;
++  r.button = button;
++  r.fields.clear ();
++  for (int icon : b.field_icons)
++    {
++      const char *t = icon_text (b, icon);
++      r.fields.push_back (t ? from_latin1 (t) : "");
++    }
++  r.selected.clear ();
++  for (std::size_t k = 0; k < b.list_on.size (); k++)
++    if (b.list_on[k])
++      r.selected.push_back (static_cast<int> (k));
++  r.files = b.files;
++  if (b.spec.file_mode && ! cancel)
++    {
++      std::string typed = (b.file_field >= 0 ? r.fields[b.file_field] : "");
++      if (b.spec.file_mode == 2 || r.files.empty ()
++          || (! b.spec.file_multiple && typed_path (b, typed) != r.files.back ()))
++        {
++          // What's in the field counts, unless it is the file dropped.
++          if (b.spec.file_mode != 2 || r.files.empty ())
++            {
++              r.files.clear ();
++              if (! typed.empty ())
++                r.files.push_back (typed_path (b, typed));
++            }
++        }
++      if (r.files.empty ())
++        {
++          _swix (OS_WriteI + 7, 0);            // nothing chosen yet: beep
++          return;
++        }
++    }
++  b.done = true;
++  b.button = button;
++  int blk[1] = { b.handle };
++  _swix (Wimp_CloseWindow, _IN (1), blk);
++  if (b.on_done)
++    {
++      std::function<void (int)> f = b.on_done;
++      remove_window (b.handle);
++      _swix (Wimp_DeleteWindow, _IN (1), blk);
++      s_dialogs.erase (b.handle);
++      delete &b;
++      f (button);
++    }
++}
++
++static void
++open_folder (const std::string& unix_dir)
++{
++  if (unix_dir.empty ())
++    return;
++  char ro[1024];
++  int ft = 0;
++  if (! __riscosify_std (unix_dir.c_str (), 0, ro, sizeof (ro), &ft))
++    return;
++  std::string cmd = std::string ("Filer_OpenDir ") + ro;
++  _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++}
++
++static void
++save_drag_end (int handle)
++{
++  auto it = s_dialogs.find (handle);
++  if (it == s_dialogs.end ())
++    return;
++  dialog_box& b = *it->second;
++  int ptr[5];
++  _swix (Wimp_GetPointerInfo, _IN (1), ptr);
++  if (ptr[3] == b.handle || ptr[3] < 0)
++    return;                                    // dropped on itself, or nowhere
++  std::string name;
++  if (b.file_field >= 0)
++    if (const char *t = icon_text (b, b.field_icons[b.file_field]))
++      name = t;
++  // The leaf name, as RISC OS spells it: "trend.png" is trend/png.
++  bool ro = (name.find ('/') == std::string::npos
++             && (name.find (':') != std::string::npos || name[0] == '$'));
++  std::size_t sl = name.find_last_of (ro ? ".:" : "/");
++  if (sl != std::string::npos)
++    name = name.substr (sl + 1);
++  if (! ro)
++    std::replace (name.begin (), name.end (), '.', '/');
++  if (name.empty ())
++    name = "Untitled";
++  int m[64];
++  std::memset (m, 0, sizeof (m));
++  m[3] = 0;
++  m[4] = 1;                                    // Message_DataSave
++  m[5] = ptr[3]; m[6] = ptr[4]; m[7] = ptr[0]; m[8] = ptr[1];
++  m[9] = 0;
++  m[10] = b.spec.filetype;
++  std::snprintf (reinterpret_cast<char *> (&m[11]), 200, "%s", name.c_str ());
++  m[0] = (44 + static_cast<int> (std::strlen (reinterpret_cast<char *> (&m[11]))) + 4) & ~3;
++  _swix (Wimp_SendMessage, _INR (0, 3), 18, m, ptr[3], ptr[4]);
++  b.save_ref = m[2];
++}
++
++static bool
++dialog_message (int *blk)
++{
++  if (blk[4] != 2)                             // Message_DataSaveAck
++    return false;
++  for (auto& d : s_dialogs)
++    {
++      dialog_box& b = *d.second;
++      if (b.save_ref && blk[3] == b.save_ref && ! b.done)
++        {
++          b.save_ref = 0;
++          const char *ro = reinterpret_cast<const char *> (&blk[11]);
++          char ux[1024];
++          if (__unixify_std (ro, ux, sizeof (ux), b.spec.filetype))
++            {
++              b.files.assign (1, ux);
++              finish_dialog (b, b.spec.default_button);
++            }
++          return true;
++        }
++    }
++  return false;
++}
++
++static bool
++dialog_event (int handle, int reason, int *blk)
++{
++  auto it = s_dialogs.find (handle);
++  if (it == s_dialogs.end ())
++    return false;
++  dialog_box& b = *it->second;
++  switch (reason)
++    {
++    case 2:
++      _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++      return true;
++    case 3:
++      finish_dialog (b, b.spec.cancel_button);
++      return true;
++    case 6:
++      {
++        int icon = blk[4], buttons = blk[2];
++        if (buttons & 2)
++          return true;                         // Menu: nothing
++        for (std::size_t k = 0; k < b.button_icons.size (); k++)
++          if (b.button_icons[k] == icon)
++            {
++              finish_dialog (b, static_cast<int> (k));
++              return true;
++            }
++        if (icon >= 0 && icon == b.folder_button)
++          open_folder (b.spec.folder);
++        else if (icon >= 0 && icon == b.select_all_button)
++          for (std::size_t k = 0; k < b.list_icons.size (); k++)
++            select_list_item (b, static_cast<int> (k), true);
++        else if (icon >= 0 && icon == b.file_icon && (buttons & 0x50))
++          {
++            int ib[10];
++            ib[0] = b.handle; ib[1] = icon;
++            _swix (Wimp_GetIconState, _IN (1), ib);
++            int st[10];
++            st[0] = b.handle;
++            _swix (Wimp_GetWindowState, _IN (1), st);
++            int ox = st[1] - st[5], oy = st[4] - st[6];
++            int box[4] = { ox + ib[2], oy + ib[3], ox + ib[4], oy + ib[5] };
++            char sprite[16];
++            std::snprintf (sprite, sizeof (sprite), "file_%03x",
++                           b.spec.filetype & 0xFFF);
++            if (_swix (DragASprite_Start, _INR (0, 4), 0xC5, 1, sprite, box, 0))
++              {
++                int d[10];
++                d[0] = b.handle; d[1] = 5;               // drag a fixed box
++                d[2] = box[0]; d[3] = box[1]; d[4] = box[2]; d[5] = box[3];
++                d[6] = -0x10000; d[7] = -0x10000; d[8] = 0x10000; d[9] = 0x10000;
++                _swix (Wimp_DragBox, _IN (1), d);
++              }
++            int h = b.handle;
++            on_drag_end ([h] (int *)
++                         {
++                           _swix (DragASprite_Stop, 0);
++                           save_drag_end (h);
++                         });
++          }
++        else
++          {
++            for (std::size_t k = 0; k < b.list_icons.size (); k++)
++              if (b.list_icons[k] == icon)
++                {
++                  int kk = static_cast<int> (k);
++                  if (buttons & 4)               // double-click: this one, OK
++                    {
++                      if (! b.spec.list_multiple)
++                        for (std::size_t j = 0; j < b.list_on.size (); j++)
++                          if (b.list_on[j])
++                            select_list_item (b, static_cast<int> (j), false);
++                      select_list_item (b, kk, true);
++                      finish_dialog (b, b.spec.default_button);
++                      return true;
++                    }
++                  if ((buttons & 0x100) && b.spec.list_multiple)   // Adjust: toggle
++                    select_list_item (b, kk, ! b.list_on[kk]);
++                  else if (buttons & 0x500)
++                    {
++                      for (std::size_t j = 0; j < b.list_on.size (); j++)
++                        if (b.list_on[j] && j != k)
++                          select_list_item (b, static_cast<int> (j), false);
++                      select_list_item (b, kk, true);
++                    }
++                  break;
++                }
++            bool in_field = false;
++            for (int f : b.field_icons)
++              in_field = in_field || (f == icon);
++            int cb[6];
++            if (! in_field
++                && (_swix (Wimp_GetCaretPosition, _IN (1), cb)
++                    || cb[0] != b.handle))
++              dialog_caret (b);
++          }
++        return true;
++      }
++    case 8:
++      if (blk[6] == 0x1B)
++        {
++          finish_dialog (b, b.spec.cancel_button);
++          return true;
++        }
++      if (blk[6] == 13)
++        {
++          finish_dialog (b, b.spec.default_button);
++          return true;
++        }
++      return false;                            // Wimp_ProcessKey
++    case 17:                                   // Message_DataLoad: a file dropped
++      {
++        const char *ro = reinterpret_cast<const char *> (&blk[11]);
++        char ux[1024];
++        bool ok = __unixify_std (ro, ux, sizeof (ux), blk[10]) != nullptr;
++        blk[3] = blk[2];
++        blk[4] = 4;                            // Message_DataLoadAck
++        _swix (Wimp_SendMessage, _INR (0, 2), 17, blk, blk[1]);
++        if (! ok)
++          return true;
++        if (b.spec.file_mode == 1 || b.spec.file_mode == 3)
++          {
++            if (b.spec.file_multiple)
++              b.files.push_back (ux);
++            else
++              b.files.assign (1, ux);
++            if (b.file_field >= 0)
++              set_icon_text (b, b.field_icons[b.file_field], ux);
++            if (b.count_icon >= 0)
++              {
++                char t[40];
++                std::snprintf (t, sizeof (t), b.files.size () == 1
++                               ? "%d file" : "%d files",
++                               static_cast<int> (b.files.size ()));
++                set_icon_text (b, b.count_icon, t);
++              }
++          }
++        else if (! b.field_icons.empty ())
++          {
++            // A field gets the file's name (the one under the pointer, or
++            // the one with the caret).
++            int target = b.field_icons[0];
++            for (int f : b.field_icons)
++              if (f == blk[6])
++                target = f;
++            set_icon_text (b, target, ux);
++          }
++        return true;
++      }
++    default:
++      return false;
++    }
++}
++
++static dialog_box *
++make_dialog (const dialog_spec& spec)
++{
++  if (! s_active)
++    return nullptr;
++  if (! s_dialog_hook)
++    {
++      s_dialog_hook = true;
++      add_message_hook (dialog_message);
++    }
++
++  dialog_box *bp = new dialog_box;
++  dialog_box& b = *bp;
++  b.spec = spec;
++  std::snprintf (b.title, sizeof (b.title), "%s",
++                 to_latin1 (spec.title.empty () ? std::string ("Octave")
++                                                 : spec.title).c_str ());
++
++  int sw, sh;
++  screen_size (sw, sh);
++  const int margin = 24, line_h = 40, field_h = 52, button_h = 64, gap = 16;
++  int maxw = std::max (600, std::min (sw * 55 / 100, 1400));
++
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[6] = -1;
++  // Moveable, title bar, close icon; new format; auto-redraw (icons only).
++  def[7] = static_cast<int> (0x80000012u | (1u << 25) | (1u << 26));
++  if (spec.list.size () > 10)
++    def[7] |= (1 << 28);                       // a long list: a scroll bar
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 1;
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -4000; def[12] = 4000; def[13] = 0;
++  def[14] = 0x0000013D;
++  def[15] = 10 << 12;                          // clicks give the caret back
++  def[16] = 1;
++  def[17] = 0;
++  def[18] = reinterpret_cast<int> (b.title);
++  def[19] = -1;
++  def[20] = sizeof (b.title);
++  def[21] = 0;
++  if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &b.handle))
++    {
++      delete bp;
++      return nullptr;
++    }
++
++  const unsigned label_flags = 0x17000111u;    // text, vcentred, indirected
++  const unsigned field_flags = 0x0700F135u;    // writable, white
++  const unsigned button_flags = 0x1700313Du;   // click, border, centred
++  const unsigned list_flags = 0x0700A131u;     // click/double, white; selects
++  int y = -margin;
++  int width = 0;
++
++  // Message, with a sprite to its left.
++  int text_x = margin;
++  std::vector<std::string> lines;
++  if (! spec.message.empty ())
++    lines = wrap_text (spec.message, maxw);
++  if (! spec.sprite.empty ())
++    {
++      dialog_icon (b, margin, y - 76, margin + 76, y, 0x0000011Au,
++                   spec.sprite, "");
++      text_x = margin + 76 + gap;
++      if (lines.empty ())
++        y -= 76 + gap;
++    }
++  if (! lines.empty ())
++    {
++      int y_top = y;
++      for (auto& l : lines)
++        {
++          int w = text_width (l);
++          dialog_icon (b, text_x, y - line_h, text_x + w + 16, y,
++                       label_flags, l, "");
++          width = std::max (width, text_x + w + 16);
++          y -= line_h;
++        }
++      if (! spec.sprite.empty ())
++        y = std::min (y, y_top - 76);
++      y -= gap;
++    }
++
++  // Fields.
++  for (std::size_t k = 0; k < spec.field_labels.size (); k++)
++    {
++      std::string lab = to_latin1 (spec.field_labels[k]);
++      if (! lab.empty ())
++        {
++          for (auto& l : wrap_text (spec.field_labels[k], maxw))
++            {
++              int w = text_width (l);
++              dialog_icon (b, margin, y - line_h, margin + w + 16, y,
++                           label_flags, l, "");
++              width = std::max (width, margin + w + 16);
++              y -= line_h;
++            }
++        }
++      int chars = (k < spec.field_chars.size () ? spec.field_chars[k] : 30);
++      int w = std::min (std::max (chars * 16 + 24, 320), maxw);
++      std::string v = (k < spec.field_values.size () ? spec.field_values[k] : "");
++      int icon = dialog_icon (b, margin, y - field_h, margin + w, y,
++                              field_flags, to_latin1 (v), "Ktar;Pptr_write",
++                              1024);
++      b.field_icons.push_back (icon);
++      width = std::max (width, margin + w);
++      y -= field_h + gap;
++    }
++
++  // Files.
++  if (spec.file_mode)
++    {
++      std::string lab;
++      if (spec.file_mode == 2)
++        {
++          char sprite[16];
++          std::snprintf (sprite, sizeof (sprite), "file_%03x",
++                         spec.filetype & 0xFFF);
++          int cx = margin + 40;
++          b.file_icon = dialog_icon (b, cx - 40, y - 84, cx + 40, y,
++                                     0x0000A11Au, sprite, "");
++          y -= 84 + 8;
++          lab = "Drag the icon to a Filer window, or type a name and click "
++                + (spec.buttons.empty () ? std::string ("OK")
++                   : spec.buttons[std::min<std::size_t> (spec.default_button,
++                                                         spec.buttons.size () - 1)])
++                + ".  A name without a folder goes in the folder shown by"
++                  " Open folder.";
++        }
++      else if (spec.file_mode == 3)
++        lab = "Drag a folder from the Filer to this box, or type its name.";
++      else
++        lab = spec.file_multiple
++              ? "Drag files from the Filer to this box (each one is added),"
++                " or type a file's name."
++              : "Drag a file from the Filer to this box, or type its name.";
++      for (auto& l : wrap_text (lab, maxw))
++        {
++          int w = text_width (l);
++          dialog_icon (b, margin, y - line_h, margin + w + 16, y,
++                       label_flags, l, "");
++          width = std::max (width, margin + w + 16);
++          y -= line_h;
++        }
++      std::string v = (spec.field_values.size () > spec.field_labels.size ()
++                       ? spec.field_values[spec.field_labels.size ()] : "");
++      int w = std::min (std::max (width - margin, 640), maxw);
++      int icon = dialog_icon (b, margin, y - field_h, margin + w, y,
++                              field_flags, to_latin1 (v), "Ktar;Pptr_write",
++                              1024);
++      b.file_field = static_cast<int> (b.field_icons.size ());
++      b.field_icons.push_back (icon);
++      width = std::max (width, margin + w);
++      y -= field_h + gap;
++      if (spec.file_multiple)
++        {
++          b.count_icon = dialog_icon (b, margin, y - line_h, margin + 320, y,
++                                      label_flags, "No files yet", "", 40);
++          y -= line_h + gap;
++        }
++    }
++
++  // The list.
++  if (! spec.list.empty ())
++    {
++      int lw = 320;
++      std::vector<std::string> items;
++      for (auto& s : spec.list)
++        {
++          items.push_back (to_latin1 (s));
++          lw = std::max (lw, text_width (items.back ()) + 32);
++        }
++      lw = std::min (lw, maxw);
++      // A white box with a border behind the items.
++      dialog_icon (b, margin - 4, y - 44 * static_cast<int> (items.size ()) - 4,
++                   margin + lw + 4, y + 4, 0x07000025u, "", "");
++      for (std::size_t k = 0; k < items.size (); k++)
++        {
++          int icon = dialog_icon (b, margin, y - 44, margin + lw, y,
++                                  list_flags, items[k], "");
++          b.list_icons.push_back (icon);
++          b.list_on.push_back (false);
++          y -= 44;
++        }
++      for (int k : spec.list_selected)
++        if (k >= 0 && k < static_cast<int> (b.list_icons.size ()))
++          select_list_item (b, k, true);
++      width = std::max (width, margin + lw);
++      y -= gap;
++    }
++
++  // Buttons: extra ones on the left, the box's own on the right.
++  std::vector<std::string> extra;
++  if (spec.file_mode)
++    extra.push_back ("Open folder");
++  if (! spec.list.empty () && spec.list_multiple)
++    extra.push_back ("Select all");
++  auto bw = [] (const std::string& t)
++    { return std::max (text_width (t) + 56, 160); };
++  int row_w = 0;
++  for (auto& t : extra)
++    row_w += bw (to_latin1 (t)) + gap;
++  if (! extra.empty ())
++    row_w += 2 * gap;
++  for (auto& t : spec.buttons)
++    row_w += bw (to_latin1 (t)) + gap;
++  width = std::max (width, margin + row_w);
++  width = std::max (width + margin, 480);
++  int x = margin;
++  for (auto& t : extra)
++    {
++      std::string l = to_latin1 (t);
++      int icon = dialog_icon (b, x, y - button_h, x + bw (l), y, button_flags,
++                              l, "R5,3");
++      if (t == "Open folder")
++        b.folder_button = icon;
++      else
++        b.select_all_button = icon;
++      x += bw (l) + gap;
++    }
++  int bx = width - margin;
++  for (std::size_t k = spec.buttons.size (); k-- > 0; )
++    {
++      std::string l = to_latin1 (spec.buttons[k]);
++      bx -= bw (l);
++      b.button_icons.insert (b.button_icons.begin (), 0);
++      b.button_icons[0] = dialog_icon (b, bx, y - button_h, bx + bw (l), y,
++                                       button_flags, l,
++                                       static_cast<int> (k) == spec.default_button
++                                       ? "R6,3" : "R5,3");
++      bx -= gap;
++    }
++  y -= button_h + margin;
++
++  int height = -y;
++  int ext[4] = { 0, -height, width, 0 };
++  _swix (Wimp_SetExtent, _INR (0, 1), b.handle, ext);
++
++  // Centred on the screen; a scroll bar if it doesn't fit.
++  int vis_h = std::min (height, sh * 80 / 100);
++  int ob[8];
++  ob[0] = b.handle;
++  ob[1] = (sw - width) / 2; ob[2] = (sh - vis_h) / 2;
++  ob[3] = ob[1] + width; ob[4] = ob[2] + vis_h;
++  ob[5] = 0; ob[6] = 0; ob[7] = -1;
++  _swix (Wimp_OpenWindow, _INR (1, 2), ob, 0);
++
++  s_dialogs[b.handle] = bp;
++  int h = b.handle;
++  add_window (h, [h] (int reason, int *block)
++              { return dialog_event (h, reason, block); });
++  dialog_caret (b);
++  return bp;
++}
++
++dialog_result
++run_dialog (const dialog_spec& spec)
++{
++  dialog_result r;
++  dialog_box *bp = make_dialog (spec);
++  if (! bp)
++    return r;
++  dialog_box& b = *bp;
++  while (! b.done)
++    {
++      if (s_quit)
++        {
++          finish_dialog (b, -1);
++          if (! b.done)                        // a file box beeped: just go
++            {
++              b.done = true;
++              b.result.button = -1;
++            }
++          break;
++        }
++      poll_once (true);
++    }
++  r = b.result;
++  if (r.button == b.spec.cancel_button)
++    r.button = -1;
++  int blk[1] = { b.handle };
++  remove_window (b.handle);
++  _swix (Wimp_DeleteWindow, _IN (1), blk);
++  s_dialogs.erase (b.handle);
++  delete bp;
++  return r;
++}
++
++bool
++show_dialog (const dialog_spec& spec, const std::function<void (int)>& done)
++{
++  dialog_box *bp = make_dialog (spec);
++  if (! bp)
++    return false;
++  bp->on_done = done ? done : [] (int) { };
++  return true;
++}
++
+ static std::vector<std::function<void ()>> s_close_hooks;
+ 
+ void
+@@ -2699,6 +3479,8 @@ void interrupt_running () { }
+ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+ void show_console () { }
++dialog_result run_dialog (const dialog_spec&) { return dialog_result (); }
++bool show_dialog (const dialog_spec&, const std::function<void (int)>&) { return false; }
+ void set_command_line (const std::string&) { }
+ bool has_selection () { return false; }
+ void copy_selection () { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index b4b940f..fd51f40 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -213,6 +213,55 @@ extern OCTAVE_API void set_command_line (const std::string& text);
+ // Open the console window at the front.
+ extern OCTAVE_API void show_console ();
+ 
++// Dialog boxes (questdlg, inputdlg, listdlg, uigetfile and friends, msgbox).
++// A box has, top to bottom: an optional sprite beside lines of message
++// text; writable fields, each with a label; a list to choose from; a file
++// part; and a row of buttons.  Strings are UTF-8 (shown in Latin-1).
++struct dialog_spec
++{
++  std::string title;
++  std::string sprite;                  // Wimp sprite beside the message ("" none)
++  std::string message;                 // lines separated by '\n'
++  // Writable fields: label above each, its starting text and width in
++  // characters.
++  std::vector<std::string> field_labels;
++  std::vector<std::string> field_values;
++  std::vector<int> field_chars;
++  // A list to choose from (item numbers from 0).
++  std::vector<std::string> list;
++  bool list_multiple = false;
++  std::vector<int> list_selected;
++  // Files: 1 = open (drop a file on the box, or type its name),
++  // 2 = save (drag the file icon to a Filer window, or type a full name),
++  // 3 = a folder.  The box gets a field (field 0 if there are no others)
++  // and an Open folder button that opens FOLDER in the Filer.
++  int file_mode = 0;
++  bool file_multiple = false;          // open: each file dropped is added
++  int filetype = 0xFFF;                // save: the icon's type
++  std::string folder;                  // Unix path
++  std::vector<std::string> buttons;    // left to right
++  int default_button = 0;              // Return
++  int cancel_button = -1;              // Escape and the close icon (-1: no button)
++};
++
++struct dialog_result
++{
++  int button = -1;                     // the button pressed; -1: closed
++  std::vector<std::string> fields;     // the fields' text (UTF-8)
++  std::vector<int> selected;           // list items chosen
++  std::vector<std::string> files;      // Unix paths (file_mode)
++};
++
++// Show a box and wait for an answer, polling the Wimp meanwhile (other
++// windows keep working).  Quitting Octave cancels it.  Returns button -1
++// if the Wimp isn't running.
++extern OCTAVE_API dialog_result run_dialog (const dialog_spec& spec);
++
++// Show a box and return at once; DONE gets the button pressed (-1 if
++// closed) when it goes.  Returns false if it couldn't be shown.
++extern OCTAVE_API bool show_dialog (const dialog_spec& spec,
++                                    const std::function<void (int)>& done);
++
+ // The screen's size in OS units.
+ extern OCTAVE_API void screen_size (int& w, int& h);
+ 
+diff --git a/scripts/gui/msgbox.m b/scripts/gui/msgbox.m
+index c04a498..78a55eb 100644
+--- a/scripts/gui/msgbox.m
++++ b/scripts/gui/msgbox.m
+@@ -173,7 +173,14 @@ function retval = msgbox (msg, varargin)
+   endif
+ 
+   ## Make a GUI element or print to console
+-  if (__event_manager_have_dialogs__ ())
++  if (exist ("__riscos_msgbox__", "builtin") && __event_manager_have_dialogs__ ())
++    ## RISC OS desktop: a Wimp box (the handle is an invisible figure that
++    ## goes when the box is closed, so uiwait works).
++    if (iscellstr (msg))
++      msg = strjoin (msg, "\n");
++    endif
++    retval = __riscos_msgbox__ (msg, tit, icon);
++  elseif (__event_manager_have_dialogs__ ())
+     retval = __msgbox__ (msg, tit, icon, windowstyle, interpreter);
+   else
+     if (iscellstr (msg))
+-- 
+2.43.0
+

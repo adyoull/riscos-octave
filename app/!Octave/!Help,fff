@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos1, 11 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos2, 12 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -27,13 +27,19 @@ What you get
     toolbars for the things you do most.
   - The Study window: build a data study from menus (import CSV files,
     tidy, plot, fit, correlate) and turn it into a web-page report.
+  - Dialog boxes from scripts: questdlg, inputdlg, listdlg, msgbox,
+    errordlg, waitbar, uigetfile, uiputfile, uigetdir.
+  - Controls in figures: uicontrol (buttons, sliders, check boxes,
+    lists...), uipanel, uibuttongroup, uimenu, uicontextmenu, uitable,
+    toolbar buttons, mouse and key callbacks, ginput.
+  - A debugger window (breakpoints, Step, Continue) and a variable
+    editor (openvar, or double-click in Workspace).
   - publish, help and doc; pkg install and load; zip, tar and friends
     through SparkFS.
-  - Examples: a climate study's data, complex numbers, and signals.
+  - Examples: a climate study's data, complex numbers, signals, a
+    figure with controls (uitest) and a function to debug (dbgdemo).
 
 Not yet
-  - Dialog boxes from scripts (uigetfile, questdlg), uicontrols.
-  - The debugger view and the variable editor.
   - PDF and other vector output from print; Java.
 
 Requirements

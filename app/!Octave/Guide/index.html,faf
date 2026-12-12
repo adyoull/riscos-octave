@@ -57,8 +57,8 @@ a { color:#1a6a7a; }
 <div>
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
-<p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 22 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS test build 100</span>
+<p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 24 are for you.</p>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos2</span>
 </div>
 </header>
 <main>
@@ -76,9 +76,9 @@ a { color:#1a6a7a; }
 <li><a href="#part4">Part IV: More Worked Examples</a>
 <ul><li><a href="#ch14">14. Two datasets: temperature and carbon dioxide</a></li><li><a href="#ch15">15. Complex numbers</a></li><li><a href="#ch16">16. Signals and systems</a></li></ul></li>
 <li><a href="#part5">Part V: Going Further</a>
-<ul><li><a href="#ch17">17. Figures in depth</a></li><li><a href="#ch18">18. Getting help</a></li><li><a href="#ch19">19. Speed, and what isn't there yet</a></li></ul></li>
+<ul><li><a href="#ch17">17. Figures in depth</a></li><li><a href="#ch18">18. Dialogue boxes and controls in figures</a></li><li><a href="#ch19">19. Finding mistakes: the debugger and the variable editor</a></li><li><a href="#ch20">20. Getting help</a></li><li><a href="#ch21">21. Speed, and what isn't there yet</a></li></ul></li>
 <li><a href="#part6">Part VI: The Part of Tens</a>
-<ul><li><a href="#ch20">20. Ten keys and clicks to learn first</a></li><li><a href="#ch21">21. Ten problems and what to do about them</a></li><li><a href="#ch22">22. Ten things for experienced users</a></li></ul></li>
+<ul><li><a href="#ch22">22. Ten keys and clicks to learn first</a></li><li><a href="#ch23">23. Ten problems and what to do about them</a></li><li><a href="#ch24">24. Ten things for experienced users</a></li></ul></li>
 <li><a href="#appA">Appendix: menus, buttons and keys</a></li>
 <li><a href="#credits">Data credits and licences</a></li>
 </ul>
@@ -92,7 +92,7 @@ a { color:#1a6a7a; }
 
 <h4>About this guide</h4>
 <p>The guide comes with Octave: choose <b>User guide</b> from the menu on Octave's icon bar icon, and it opens in your web browser (NetSurf, for example). The file itself is <code>!Octave.Guide.index/html</code>.</p>
-<p>You don't need to read it in order. If you're new to Octave, read <a href="#part1">Part I</a>, then follow the study in <a href="#part3">Part III</a> with the <b>Try it</b> boxes: by the end of <a href="#ch13">Chapter 13</a> you'll have analysed sixty-eight years of carbon dioxide measurements and made a report of it. <a href="#part4">Part IV</a> then brings in a second dataset, global temperatures, and has two scripts for the mathematically minded: complex numbers, and signals and filters. If you already know Octave, <a href="#ch3">Chapter 3</a> and <a href="#ch22">Chapter 22</a> show what's different on RISC OS.</p>
+<p>You don't need to read it in order. If you're new to Octave, read <a href="#part1">Part I</a>, then follow the study in <a href="#part3">Part III</a> with the <b>Try it</b> boxes: by the end of <a href="#ch13">Chapter 13</a> you'll have analysed sixty-eight years of carbon dioxide measurements and made a report of it. <a href="#part4">Part IV</a> then brings in a second dataset, global temperatures, and has two scripts for the mathematically minded: complex numbers, and signals and filters. If you already know Octave, <a href="#ch3">Chapter 3</a> and <a href="#ch24">Chapter 24</a> show what's different on RISC OS.</p>
 <p>The pictures are screenshots of Octave running on RISC OS 5, with real data: the monthly carbon dioxide record from the Mauna Loa Observatory in Hawaii and NASA's global temperature record (see <a href="#credits">Data credits</a>).</p>
 
 <h4>This is a test version</h4>
@@ -160,6 +160,7 @@ a { color:#1a6a7a; }
 <tr><td>History</td><td>Opens the Command History window (<a href="#ch5">Chapter 5</a>).</td></tr>
 <tr><td>Files</td><td>Opens the Files window (<a href="#ch5">Chapter 5</a>).</td></tr>
 <tr><td>Study</td><td>Opens the Study window (<a href="#part3">Part III</a>).</td></tr>
+<tr><td>Debug</td><td>Opens the Debug window (<a href="#ch19">Chapter 19</a>).</td></tr>
 <tr><td>User guide</td><td>This guide, in your web browser.</td></tr>
 <tr><td>Clear</td><td>Clears the console.</td></tr>
 <tr><td>Quit</td><td>Leaves Octave, closing its figures.</td></tr>
@@ -177,7 +178,7 @@ a { color:#1a6a7a; }
 <tr><td>Workspace</td><td>Opens the Workspace window.</td></tr>
 <tr><td>History</td><td>Opens the Command History window.</td></tr>
 <tr><td>Study</td><td>Opens the Study window.</td></tr>
-<tr><td>Help</td><td>Opens the Help window (<a href="#ch18">Chapter 18</a>).</td></tr>
+<tr><td>Help</td><td>Opens the Help window (<a href="#ch20">Chapter 20</a>).</td></tr>
 <tr><td>Clear</td><td>Clears the console.</td></tr>
 <tr><td>Stop</td><td>Stops a command that's taking too long, like <kbd>Escape</kbd>.</td></tr>
 <tr><td>Parent</td><td>Moves the current folder up one level.</td></tr>
@@ -218,7 +219,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <figure><img src="images/files-menu.png" alt="The Files window and its menu"><figcaption>The Files window with its menu: Display (large icons, small icons, full info, and four ways to sort), the File submenu for the selected file, New script, New directory, Open parent, Open in Filer and Refresh.</figcaption></figure>
 <div class="box tech"><b class="label">TECHNICAL STUFF</b>RISC OS writes <code>study/m</code> where Unix writes <code>study.m</code>. Octave uses the Unix spelling inside (paths such as <code>/IXFS::ROL.$/riscos/HardDisc4</code>), and the Files window shows the RISC OS one. Type either in the folder box.</div>
 <h4>The Workspace window</h4>
-<p>The Workspace window lists your <b>variables</b>: the named values Octave is keeping, with their class, size and a peek at their value. Double-click one to show it in the console. Its menu renames, copies, deletes, plots and saves them.</p>
+<p>The Workspace window lists your <b>variables</b>: the named values Octave is keeping, with their class, size and a peek at their value. Double-click one to open it in the variable editor (<a href="#ch19">Chapter 19</a>). Its menu renames, copies, deletes, plots and saves them.</p>
 <figure><img src="images/workspace.png" alt="The Workspace window"><figcaption>The Workspace window during the study in Part III.</figcaption></figure>
 <h4>The Command History window</h4>
 <p>Every command you've run, newest at the bottom (scroll down to see the latest). Double-click one to run it again. Its menu can put a command back on the console line to change it, make a script of the whole history, or, when a study is open, <b>Add to study</b>.</p>
@@ -494,12 +495,79 @@ octave:3&gt; plot (x, sin (x))</pre>
 <figure><img src="images/surf-rotate.png" alt="Rotating a surface"><figcaption><code>surf (peaks (40))</code>, being turned round with Rotate on.</figcaption></figure>
 <p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was drawn. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Save as</b> on the figure's menu lets you name it; a name ending <code>.jpg</code> saves a JPEG, and anything else a PNG. <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
 
-<h3 class="chapter" id="ch18"><span>18</span> Getting help</h3>
+<h3 class="chapter" id="ch18"><span>18</span> Dialogue boxes and controls in figures</h3>
+<p>Octave's functions for asking questions, choosing files and putting buttons in figures all work on RISC OS, so scripts written for Octave's Qt version or for MATLAB that use them run unchanged. Each one opens an ordinary RISC OS window, in the desktop font.</p>
+
+<h4>Asking a question</h4>
+<table>
+<tr><th>Type</th><th>Opens</th></tr>
+<tr><td><code>questdlg (question, title, "Yes", "No", "Yes")</code></td><td>A box with up to three buttons; gives back the name of the button clicked. The last argument is the default (Return).</td></tr>
+<tr><td><code>inputdlg ({"Name", "Samples"}, title)</code></td><td>Writable fields, one for each prompt; gives back what was typed, as a cell array of text.</td></tr>
+<tr><td><code>listdlg ("ListString", {...})</code></td><td>A list to choose from; gives back the number of each item chosen.</td></tr>
+<tr><td><code>msgbox</code>, <code>errordlg</code>, <code>warndlg</code>, <code>helpdlg</code></td><td>A message with an OK button. Octave carries on at once; put <code>uiwait</code> round it to wait for OK.</td></tr>
+<tr><td><code>waitbar (fraction, message)</code></td><td>A small figure with a bar that fills as the work goes on.</td></tr>
+</table>
+<div class="pair"><figure><img src="images/dlg-quest.png" alt="A questdlg box"><figcaption><code>questdlg</code> with three buttons.</figcaption></figure><figure><img src="images/dlg-input.png" alt="An inputdlg box"><figcaption><code>inputdlg</code> with two fields.</figcaption></figure></div>
+<div class="pair"><figure><img src="images/dlg-list.png" alt="A listdlg box"><figcaption><code>listdlg</code>: click an item, then OK.</figcaption></figure><figure><img src="images/dlg-waitbar.png" alt="A waitbar"><figcaption><code>waitbar</code>, part of the way through.</figcaption></figure></div>
+<p>The box waits for you: Octave doesn't carry on until you've clicked a button (<b>Cancel</b> gives back an empty answer). Other programs and Octave's own windows go on working meanwhile.</p>
+<div class="box try"><b class="label">TRY IT</b>Type <code>a = questdlg ("Save the results before closing?", "Octave", "Save", "Discard", "Cancel", "Save")</code>. Click <b>Discard</b>, and the console shows <code>a = Discard</code>.</div>
+
+<h4>Choosing files</h4>
+<p><code>uigetfile</code> opens a box that asks for a file: drag one into it from a Filer window, or type its name, and click <b>Open</b>. Octave gets back its name and folder. The box says which kinds of file are wanted; <b>Open folder</b> opens the current folder in the Filer, to find the file in. <code>uigetdir</code> does the same for a folder. <code>uiputfile</code>, for saving, works the RISC OS way round: type a name, then drag the file icon to a Filer window, and Octave gets back the name and folder you dropped it in.</p>
+<figure><img src="images/dlg-file.png" alt="A uigetfile box"><figcaption><code>uigetfile ("*.csv", "Choose a data file")</code>, with a name typed in.</figcaption></figure>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>File names come back in Octave's Unix form, so <code>fullfile (p, f)</code> gives a name you can pass straight to <code>load</code>, <code>csvread</code> or <code>study_import</code>. A name dragged in as <code>trend/png</code> comes back as <code>trend.png</code>.</div>
+
+<h4>Buttons, sliders and menus in figures</h4>
+<p><code>uicontrol</code> puts controls in a figure: push buttons, toggle buttons, check boxes, radio buttons, sliders, writable fields, pop-up menus, lists and text. <code>uipanel</code> and <code>uibuttongroup</code> group them, with a title. Each control's <b>Callback</b> runs when you click it, drag it or change it, so a script can make a small program of its own.</p>
+<figure><img src="images/ui-controls.png" alt="Controls in a figure"><figcaption><code>uitest.m</code>: the slider has changed the frequency, and the Grid box has turned on the grid.</figcaption></figure>
+<pre>f  = figure ("name", "Controls");
+ax = axes ("position", [0.4 0.12 0.56 0.8]);
+x  = linspace (0, 2*pi, 200);
+hl = plot (ax, x, sin (x));
+uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
+           "position", [20 350 200 24], ...
+           "callback", @(h, e) set (hl, "ydata", sin (get (h, "value") * x)));</pre>
+<p>Drag the slider and the curve changes as you let go. The script <code>uitest.m</code> in <code>!Octave.Examples</code> has one control of every kind.</p>
+<p>Figures also take:</p>
+<ul>
+<li><code>uimenu</code>: items of your own at the top of the figure's menu (click Menu over the figure), with submenus;</li>
+<li><code>uicontextmenu</code>: a menu of your own for a line or the axes, shown when you click Menu over it;</li>
+<li><code>uitable</code>: a table of numbers or text; cells marked editable can be changed, which runs <b>CellEditCallback</b>;</li>
+<li><code>uipushtool</code> and <code>uitoggletool</code>: buttons of your own on the figure's toolbar;</li>
+<li>the mouse and key callbacks (<b>WindowButtonDownFcn</b>, <b>ButtonDownFcn</b>, <b>KeyPressFcn</b> and the rest), so <code>ginput</code> works: click points on a plot and get their coordinates back.</li>
+</ul>
+<div class="box rem"><b class="label">REMEMBER</b>Callbacks run while Octave is waiting for you: at the prompt, or during <code>pause</code>, <code>waitfor</code>, <code>uiwait</code> or <code>drawnow</code>. While a long command is running they wait until it has finished.</div>
+
+<h3 class="chapter" id="ch19"><span>19</span> Finding mistakes: the debugger and the variable editor</h3>
+<p>When a function gives the wrong answer, the quickest way to find out why is to stop it part-way and look at its variables. Octave's debugger does that, and on RISC OS it has a window of its own.</p>
+
+<h4>Stopping at a line</h4>
+<p>Choose <b>Debug</b> on the menu from Octave's icon bar icon. Type the name of a function (one in a <code>.m</code> file) in the field on the Debug window's toolbar and press <kbd>Return</kbd>: its text appears, with line numbers. Double-click a line to put a <b>breakpoint</b> there, marked with <code>*</code>; double-click it again to take it away. Then run the function as usual. When it reaches the breakpoint it stops, the line is highlighted and marked with <code>&gt;</code>, the window's title says where it stopped, and the console's prompt changes to <code>debug&gt;</code>.</p>
+<figure><img src="images/dbg-window.png" alt="The Debug window"><figcaption>The Debug window: a breakpoint at line 4, and two Steps on, stopped at line 6.</figcaption></figure>
+<p>At the <code>debug&gt;</code> prompt you can type anything: the name of a variable shows its value, as usual, and the Workspace window shows the function's own variables. The Debug window's toolbar takes it on:</p>
+<table>
+<tr><th>Button</th><th>Does</th></tr>
+<tr><td>Step</td><td>Runs the highlighted line and stops at the next.</td></tr>
+<tr><td>Step in</td><td>Goes into the function the line calls, if it's one of yours.</td></tr>
+<tr><td>Step out</td><td>Runs to the end of this function and stops in the one that called it.</td></tr>
+<tr><td>Continue</td><td>Runs on, to the next breakpoint or the end.</td></tr>
+<tr><td>Quit debug</td><td>Stops the function there and goes back to the normal prompt.</td></tr>
+<tr><td>Edit</td><td>Opens the file in your text editor, to put the mistake right.</td></tr>
+</table>
+<div class="box tip"><b class="label">TIP</b>The usual Octave commands work too, and the window follows them: <code>dbstop ("myfun", "12")</code> sets a breakpoint at line 12 (give the line as text), <code>dbstep</code>, <code>dbcont</code> and <code>dbquit</code>. A <code>keyboard</code> line in a function stops it there, just like a breakpoint.</div>
+<div class="box try"><b class="label">TRY IT</b><code>dbgdemo.m</code> in <code>!Octave.Examples</code> is a five-line function. Make <code>!Octave.Examples</code> the current folder (type it in the folder box on the console's toolbar), then type <code>dbstop ("dbgdemo", "4")</code>, then <code>r = dbgdemo (3)</code>. The Debug window opens at line 4. Click <b>Step</b> twice, type <code>a</code> to see that it's 6, then click <b>Continue</b>: the console shows <code>r = 42</code>.</div>
+
+<h4>The variable editor</h4>
+<p>Double-click a variable in the Workspace window, or type <code>openvar</code> and its name, and it opens in a table. Click a cell, type a new value and press <kbd>Return</kbd>: Octave runs the matching command (<code>M(2,3) = 99;</code>, say) in the console, so it's in the History too. The table keeps up with changes made in the console. A structure shows its fields and a cell array its cells: double-click one to open it in a table of its own.</p>
+<figure><img src="images/var-editor.png" alt="The variable editor"><figcaption><code>openvar M</code> on <code>M = magic (4)</code>, after typing 99 into row 2, column 3.</figcaption></figure>
+<p>The editor also works while the debugger has stopped a function, on that function's variables.</p>
+
+<h3 class="chapter" id="ch20"><span>20</span> Getting help</h3>
 <p>Every Octave function has help. Type <code>doc</code> and a function's name (<code>doc polyfit</code>), or choose <b>Documentation</b> on the console's menu, and it opens in the Help window. Its menu has <b>See also</b>, the related functions, and <b>Online manual</b>, the whole Octave manual in your web browser. <code>help polyfit</code> shows the same text in the console.</p>
 <figure><img src="images/help-window.png" alt="The Help window"><figcaption>The Help window showing polyfit.</figcaption></figure>
 <p>The Octave manual (<a href="https://docs.octave.org/v11.3.0/">docs.octave.org</a>) and the Octave community (<a href="https://octave.org/support">octave.org/support</a>) cover the language itself.</p>
 
-<h3 class="chapter" id="ch19"><span>19</span> Speed, and what isn't there yet</h3>
+<h3 class="chapter" id="ch21"><span>21</span> Speed, and what isn't there yet</h3>
 <h4>Speed</h4>
 <p>Octave works fastest on whole tables at once. <code>y = 2 * x</code> on a million numbers is quick; a loop doing one number at a time is slow, as it is on every computer. Matrix work (multiplying, solving, eigenvalues) uses OpenBLAS, and the other cores of the processor when MWC is installed. To run on one core only, <code>*Set Octave$NoMWC 1</code> before starting Octave.</p>
 <h4>Sparse matrices and stiff equations</h4>
@@ -508,8 +576,6 @@ octave:3&gt; plot (x, sin (x))</pre>
 <h4>Not there yet</h4>
 <table>
 <tr><th>Missing</th><th>What happens</th></tr>
-<tr><td>File dialogues (<code>uigetfile</code>, <code>questdlg</code>, <code>inputdlg</code>) and buttons in figures (<code>uicontrol</code>)</td><td>Not yet: they're the next step for the desktop front end.</td></tr>
-<tr><td>A debugger and a variable editor, as in Octave's Qt version</td><td>Not yet.</td></tr>
 <tr><td>Saving figures as PDF, SVG or EPS</td><td>PNG and JPEG work (<b>Save PNG</b>, <b>Save as</b>, <code>print</code>, <code>saveas</code>); the vector formats need a library that isn't there yet.</td></tr>
 <tr><td>Java</td><td>Not in this version.</td></tr>
 </table>
@@ -517,7 +583,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <!-- ======================================================================= -->
 <h2 class="part" id="part6">Part VI: The Part of Tens</h2>
 
-<h3 class="chapter" id="ch20"><span>20</span> Ten keys and clicks to learn first</h3>
+<h3 class="chapter" id="ch22"><span>22</span> Ten keys and clicks to learn first</h3>
 <ol>
 <li><kbd>&uarr;</kbd> in the console: the last command again.</li>
 <li><kbd>Escape</kbd>: clear the line, or stop what's running.</li>
@@ -531,7 +597,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <li><b>Run all</b>, then <b>Report</b>: the study, checked and published.</li>
 </ol>
 
-<h3 class="chapter" id="ch21"><span>21</span> Ten problems and what to do about them</h3>
+<h3 class="chapter" id="ch23"><span>23</span> Ten problems and what to do about them</h3>
 <table>
 <tr><th>Problem</th><th>What to do</th></tr>
 <tr><td>"!Octave needs !MesaLibs" when it starts</td><td>Install !MesaLibs from PackMan into <code>!Boot.Resources</code>.</td></tr>
@@ -546,7 +612,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <tr><td>User guide or a report doesn't open</td><td>No web browser has been seen by the Filer. Open NetSurf's directory, or double-click the HTML file yourself.</td></tr>
 </table>
 
-<h3 class="chapter" id="ch22"><span>22</span> Ten things for experienced users</h3>
+<h3 class="chapter" id="ch24"><span>24</span> Ten things for experienced users</h3>
 <ol>
 <li>The study's script is plain Octave: <code>run CO2.m</code> and <code>publish CO2.m</code> work in Octave on any system that has the three helper functions below (copy them from <code>!Octave.share.octave.11/3/0.m.riscos</code>).</li>
 <li><code>study_import (file)</code> reads a delimited text table (or a <code>.mat</code> file) into a structure of columns; <code>study_summary (x)</code> prints the summary table; <code>study_spectrum (t, y, order)</code> the detrended amplitude spectrum and its strongest period. All three have <code>help</code> and tests.</li>
@@ -591,6 +657,10 @@ octave:3&gt; plot (x, sin (x))</pre>
 <p>Summary &middot; Plot all against <i>X</i> &middot; Keep rows where &#9656; &middot; New column &#9656; (<code>name = expression</code>) &middot; Rename &#9656; &middot; Delete.</p>
 <h4>Figure menu</h4>
 <p>Rotate &middot; Zoom &middot; Pan &middot; Reset view &middot; Grid &middot; Axes &middot; Title &#9656; &middot; X label &#9656; &middot; Y label &#9656; &middot; Legend &middot; Save as &#9656; (file name: .png or .jpg) &middot; Close.</p>
+<h4>Debug window toolbar</h4>
+<p>Step &middot; Step in &middot; Step out &middot; Continue &middot; Quit debug &middot; Edit &middot; a field for a function's name. Double-click a line to set or clear a breakpoint (<a href="#ch19">Chapter 19</a>).</p>
+<h4>Opening the debugger and variable editor</h4>
+<p><b>Debug</b> on the icon bar menu opens the Debug window. Double-click a variable in the Workspace window, or choose <b>Variable editor</b> on its menu, to open it in a table; <code>openvar name</code> does the same.</p>
 <h4>Console keys</h4>
 <p><kbd>&uarr;</kbd>/<kbd>&darr;</kbd> history &middot; <kbd>&larr;</kbd>/<kbd>&rarr;</kbd>/<kbd>Home</kbd>/<kbd>End</kbd> move &middot; <kbd>Ctrl</kbd>+<kbd>U</kbd> clear line &middot; <kbd>Escape</kbd> clear or stop &middot; <kbd>Ctrl</kbd>+<kbd>C</kbd>/<kbd>Ctrl</kbd>+<kbd>V</kbd> copy and paste &middot; <kbd>Return</kbd> run.</p>
 

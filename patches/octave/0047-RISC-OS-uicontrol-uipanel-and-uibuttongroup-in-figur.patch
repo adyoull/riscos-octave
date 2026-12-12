@@ -1,0 +1,1079 @@
+From 556220c4db51803b506f231c0b595c62a80ca6bf Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:13:22 +0200
+Subject: [PATCH 47/52] RISC OS: uicontrol, uipanel and uibuttongroup in
+ figures
+
+Each control is a small Wimp window nested in its figure's window,
+anchored to the figure's bottom left (getpixelposition), with Wimp icons:
+push and toggle buttons, check boxes and radio buttons (the Wimp's option
+and radio sprites), edit fields, text, pop-up menus, list boxes (Adjust
+adds in multiple mode), sliders (click or drag) and frames; panels and
+button groups have a channel and a title.
+
+- Clicks post graphics events (post_set, post_callback), which Octave
+  runs in pause, drawnow and waitfor; idle_work runs them at the prompt,
+  and the toolkit's idle work is also an event hook, so figures draw and
+  callbacks run while a script waits in uiwait.
+- A radio or toggle button in a button group sets selectedobject and runs
+  selectionchangedfcn with the event data.
+- An edit field's text goes to Octave on Return, when it loses the caret,
+  and before any other control's callback in the figure (a click on a
+  button leaves the caret where it was).
+- Controls draw their own background in any colour: text, check boxes,
+  radio buttons, sliders and buttons left at the default grey take the
+  colour of the figure or panel they are on; text uses the same colour
+  for anti-aliasing (validation C).
+- Normalized controls move when the figure is resized.
+- riscos_wimp passes Lose_Caret to window handlers.
+
+---
+ libinterp/corefcn/riscos-toolkit.cc | 922 ++++++++++++++++++++++++++++
+ liboctave/util/riscos-wimp.cc       |   9 +
+ 2 files changed, 931 insertions(+)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 68c81a8..fb1d9e2 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -33,6 +33,7 @@
+ 
+ #include <string>
+ 
++#include "cmd-edit.h"
+ #include "defun.h"
+ #include "error.h"
+ #include "errwarn.h"
+@@ -41,6 +42,7 @@
+ #include "graphics-toolkit.h"
+ #include "gtk-manager.h"
+ #include "interpreter.h"
++#include "oct-map.h"
+ #include "oct-opengl.h"
+ #include "ov.h"
+ #include "ovl.h"
+@@ -59,6 +61,8 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <algorithm>
++#include <deque>
+ #include <functional>
+ #include <map>
+ #include <memory>
+@@ -1016,6 +1020,860 @@ create_window (double h, const figure::properties& fp)
+                            { return window_event (h, reason, block); });
+ }
+ 
++// ---------------------------------------------------------------------
++// Controls in figures (uicontrol, uipanel, uibuttongroup), as Qt's
++// toolkit has them.  Each is a small Wimp window nested in its figure's
++// window, anchored to the figure's bottom left, holding Wimp icons: action
++// buttons, option and radio icons, writable fields, lists, a slider.
++// Clicks post Octave graphics events (post_set, post_callback), which
++// Octave runs in pause, drawnow and waitfor, and idle_work at the prompt.
++
++struct ui_ctl
++{
++  double h = 0, fig = 0;
++  std::string type;                  // uicontrol, uipanel, uibuttongroup
++  std::string style;                 // uicontrol's style
++  double parent = 0;
++  int depth = 0;                     // panels in panels: drawn first
++  int win = 0;
++  double px = 0, py = 0, pw = 0, ph = 0;   // pixels in the figure (from 1)
++  bool visible = true, enabled = true;
++  std::deque<std::vector<char>> bufs;
++  int main_icon = -1, thumb = -1, menu_icon = -1;
++  std::vector<int> items;            // listbox rows
++  std::vector<std::string> strings;
++  std::vector<bool> on;
++  double vmin = 0, vmax = 1, value = 0;
++  bool vertical = false;
++  int w = 0, hgt = 0;                // OS units
++  unsigned bg = 0xFFFFFF00u;         // background, 0xBBGGRR00
++  std::vector<int> all_icons;        // plotted again over the background
++  std::vector<int> masked;           // their box is cleared first (a title)
++};
++
++static std::map<double, ui_ctl *> s_ctls;
++static std::map<int, double> s_ctl_win;     // window -> control
++
++static std::string
++ui_latin1 (const std::string& s)
++{
++  std::string out;
++  for (std::size_t i = 0; i < s.size (); i++)
++    {
++      unsigned char c = s[i];
++      unsigned int cp = c;
++      if (c >= 0x80)
++        {
++          int len = (c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1);
++          if (len == 1 || i + len > s.size ())
++            cp = '?';
++          else
++            {
++              cp = c & (0x3F >> (len - 1));
++              for (int k = 1; k < len; k++)
++                cp = (cp << 6) | (static_cast<unsigned char> (s[i + k]) & 0x3F);
++              i += len - 1;
++              if (cp > 0xFF)
++                cp = '?';
++            }
++        }
++      if (cp >= 32)
++        out.push_back (static_cast<char> (cp));
++    }
++  return out;
++}
++
++static std::string
++ui_utf8 (const char *s)
++{
++  std::string out;
++  for (; *s; s++)
++    {
++      unsigned char c = *s;
++      if (c < 0x80)
++        out.push_back (static_cast<char> (c));
++      else
++        {
++          out.push_back (static_cast<char> (0xC0 | (c >> 6)));
++          out.push_back (static_cast<char> (0x80 | (c & 0x3F)));
++        }
++    }
++  return out;
++}
++
++static int
++ui_icon (ui_ctl& c, int x0, int y0, int x1, int y1, unsigned flags,
++         const std::string& text, const char *valid, std::size_t cap = 0)
++{
++  c.bufs.emplace_back (std::max (cap, text.size () + 1), '\0');
++  std::vector<char>& buf = c.bufs.back ();
++  std::memcpy (buf.data (), text.c_str (), text.size ());
++  int ib[9];
++  ib[0] = c.win;
++  ib[1] = x0; ib[2] = y0; ib[3] = x1; ib[4] = y1;
++  ib[5] = static_cast<int> (flags);
++  ib[6] = reinterpret_cast<int> (buf.data ());
++  if ((flags & 3) == 2)                        // sprite only
++    {
++      ib[7] = 1;
++      ib[8] = static_cast<int> (text.size ());
++    }
++  else
++    {
++      c.bufs.emplace_back (valid, valid + std::strlen (valid) + 1);
++      ib[7] = reinterpret_cast<int> (c.bufs.back ().data ());
++      ib[8] = static_cast<int> (buf.size ());
++    }
++  int icon = -1;
++  if (_swix (Wimp_CreateIcon, _IN (1) | _OUT (0), ib, &icon))
++    return -1;
++  c.all_icons.push_back (icon);
++  return icon;
++}
++
++// A graphics colour ([r g b], 0 to 1) as a palette entry, 0xBBGGRR00.
++static unsigned
++ui_rgb (const octave_value& v, unsigned dflt)
++{
++  if (! v.is_matrix_type () && ! v.is_real_scalar ())
++    return dflt;
++  Matrix m = v.matrix_value ();
++  if (m.numel () != 3)
++    return dflt;
++  auto b = [] (double x)
++    { return static_cast<unsigned> (std::lround (std::min (1.0, std::max (0.0, x)) * 255)); };
++  return (b (m(2)) << 24) | (b (m(1)) << 16) | (b (m(0)) << 8);
++}
++
++// The window has no Wimp background: fill it with the control's own
++// colour (any colour, not only the Wimp's 16), then plot its icons again
++// on top.
++static void
++ui_redraw (ui_ctl& c, int *blk)
++{
++  _kernel_swi_regs r;
++  r.r[1] = reinterpret_cast<int> (blk);
++  int more = _kernel_swi (Wimp_RedrawWindow, &r, &r) ? 0 : r.r[0];
++  while (more)
++    {
++      _swix (ColourTrans_SetGCOL, _IN (0) | _INR (3, 4), c.bg, 0, 0);
++      _swix (OS_Plot, _INR (0, 2), 4, blk[7], blk[8]);
++      _swix (OS_Plot, _INR (0, 2), 101, blk[9], blk[10]);
++      int ox = blk[1] - blk[5], oy = blk[4] - blk[6];
++      for (int icon : c.all_icons)
++        {
++          int ib[10];
++          ib[0] = c.win; ib[1] = icon;
++          if (_swix (Wimp_GetIconState, _IN (1), ib))
++            continue;
++          if (std::find (c.masked.begin (), c.masked.end (), icon)
++              != c.masked.end ())
++            {
++              _swix (ColourTrans_SetGCOL, _IN (0) | _INR (3, 4), c.bg, 0, 0);
++              _swix (OS_Plot, _INR (0, 2), 4, ox + ib[2], oy + ib[3]);
++              _swix (OS_Plot, _INR (0, 2), 101, ox + ib[4] - 1, oy + ib[5] - 1);
++            }
++          _swix (Wimp_PlotIcon, _IN (1), &ib[2]);
++        }
++      r.r[1] = reinterpret_cast<int> (blk);
++      more = _kernel_swi (Wimp_GetRectangle, &r, &r) ? 0 : r.r[0];
++    }
++}
++
++static void
++ui_select (ui_ctl& c, int icon, bool on)
++{
++  if (icon < 0)
++    return;
++  int sb[4] = { c.win, icon, on ? (1 << 21) : 0, 1 << 21 };
++  _swix (Wimp_SetIconState, _IN (1), sb);
++}
++
++static bool
++ui_is_on (const ui_ctl& c)
++{
++  return c.value == c.vmax;
++}
++
++// Slider: the thumb's place for the current value.
++static void
++ui_place_thumb (ui_ctl& c, bool redraw)
++{
++  if (c.thumb < 0)
++    return;
++  double f = (c.vmax > c.vmin ? (c.value - c.vmin) / (c.vmax - c.vmin) : 0);
++  f = std::min (1.0, std::max (0.0, f));
++  int x0, y0, x1, y1;
++  const int t = 28;
++  if (c.vertical)
++    {
++      int span = c.hgt - t;
++      y0 = -c.hgt + static_cast<int> (f * span);
++      y1 = y0 + t;
++      x0 = 0; x1 = c.w;
++    }
++  else
++    {
++      int span = c.w - t;
++      x0 = static_cast<int> (f * span);
++      x1 = x0 + t;
++      y0 = -c.hgt; y1 = 0;
++    }
++  _swix (Wimp_ResizeIcon, _INR (0, 5), c.win, c.thumb, x0, y0, x1, y1);
++  if (redraw)
++    _swix (Wimp_ForceRedraw, _INR (0, 4), c.win, 0, -c.hgt, c.w, 0);
++}
++
++static double
++ui_slider_value (ui_ctl& c, int sx, int sy)
++{
++  int st[10];
++  st[0] = c.win;
++  _swix (Wimp_GetWindowState, _IN (1), st);
++  double f;
++  if (c.vertical)
++    f = static_cast<double> (sy - st[2] - 14) / std::max (1, c.hgt - 28);
++  else
++    f = static_cast<double> (sx - st[1] - 14) / std::max (1, c.w - 28);
++  f = std::min (1.0, std::max (0.0, f));
++  return c.vmin + f * (c.vmax - c.vmin);
++}
++
++// Octave runs posted graphics events in pause, drawnow and waitfor (an
++// event hook), and idle_work runs them at the prompt.
++static void ui_event_hook_on () { }
++
++// Set a property and run a callback, as graphics events.
++static void
++ui_post (double h, const std::string& prop, const octave_value& v,
++         const std::string& cb)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_handle gh (h);
++  if (! prop.empty ())
++    gh_mgr.post_set (gh, prop, v, false);
++  if (! cb.empty ())
++    gh_mgr.post_callback (gh, cb);
++  ui_event_hook_on ();
++}
++
++struct ui_fn_data { std::function<void ()> f; };
++
++static void
++ui_run_fn (void *p)
++{
++  ui_fn_data *d = static_cast<ui_fn_data *> (p);
++  try
++    {
++      d->f ();
++    }
++  catch (const execution_exception& ee)
++    {
++      interpreter& interp = __get_interpreter__ ();
++      interp.recover_from_exception ();
++      octave_stdout << "error: " << ee.message () << "\n";
++    }
++  delete d;
++}
++
++static void
++ui_post_fn (const std::function<void ()>& f)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  gh_mgr.post_function (ui_run_fn, new ui_fn_data { f });
++  ui_event_hook_on ();
++}
++
++// A radio or toggle button in a button group was chosen.
++static void
++ui_group_choose (double h, double group)
++{
++  ui_post_fn ([h, group] ()
++    {
++      gh_manager& gh_mgr = __get_gh_manager__ ();
++      graphics_object g = gh_mgr.get_object (graphics_handle (group));
++      if (! g)
++        return;
++      octave_value old = g.get ("selectedobject");
++      Matrix kids = g.get ("children").matrix_value ();
++      for (octave_idx_type k = 0; k < kids.numel (); k++)
++        {
++          graphics_object o = gh_mgr.get_object (graphics_handle (kids(k)));
++          if (o && o.isa ("uicontrol"))
++            {
++              std::string st = o.get ("style").string_value ();
++              if (st == "radiobutton" || st == "togglebutton")
++                o.set ("value", kids(k) == h ? o.get ("max") : o.get ("min"));
++            }
++        }
++      g.set ("selectedobject", h);
++      octave_scalar_map ev;
++      ev.assign ("EventName", "SelectionChanged");
++      ev.assign ("OldValue", old);
++      ev.assign ("NewValue", h);
++      ev.assign ("Source", group);
++      gh_mgr.execute_callback (graphics_handle (group), std::string ("selectionchangedfcn"),
++                               octave_value (ev));
++      gh_mgr.execute_callback (graphics_handle (h), std::string ("callback"));
++    });
++}
++
++// An edit control's text, if it changed since Octave last had it: set
++// "string" and run its callback (Qt does that when the field loses focus;
++// on RISC OS a click on a button leaves the caret where it was).
++static void
++ui_commit_edit (ui_ctl& c)
++{
++  if (c.style != "edit" || c.main_icon < 0 || ! c.win)
++    return;
++  int ib[10];
++  ib[0] = c.win; ib[1] = c.main_icon;
++  if (_swix (Wimp_GetIconState, _IN (1), ib))
++    return;
++  std::string now = ui_utf8 (reinterpret_cast<char *> (ib[7]));
++  std::string was = c.strings.empty () ? "" : c.strings[0];
++  if (now == was)
++    return;
++  if (c.strings.empty ())
++    c.strings.push_back (now);
++  else
++    c.strings[0] = now;
++  ui_post (c.h, "string", octave_value (now), "callback");
++}
++
++static void
++ui_commit_edits (double fig, double except)
++{
++  for (auto& kv : s_ctls)
++    if (kv.second->fig == fig && kv.first != except)
++      ui_commit_edit (*kv.second);
++}
++
++static void
++ui_click (ui_ctl& c, int *blk)
++{
++  int icon = blk[4], buttons = blk[2];
++  if (! c.enabled || (buttons & 2))
++    return;
++  ui_commit_edits (c.fig, c.h);
++  const std::string& s = c.style;
++  if (c.type != "uicontrol")
++    return;
++  if (s == "pushbutton")
++    {
++      if (icon == c.main_icon)
++        ui_post (c.h, "", octave_value (), "callback");
++    }
++  else if (s == "togglebutton" || s == "checkbox" || s == "radiobutton")
++    {
++      auto pit = s_ctls.find (c.parent);
++      bool grouped = (pit != s_ctls.end ()
++                      && pit->second->type == "uibuttongroup"
++                      && s != "checkbox");
++      if (grouped)
++        {
++          ui_select (c, c.main_icon, true);
++          c.value = c.vmax;
++          ui_group_choose (c.h, c.parent);
++        }
++      else
++        {
++          bool now = ! ui_is_on (c);
++          if (s == "radiobutton" && ! now)
++            now = true;                        // a radio button stays on
++          c.value = now ? c.vmax : c.vmin;
++          ui_select (c, c.main_icon, now);
++          ui_post (c.h, "value", octave_value (c.value), "callback");
++        }
++    }
++  else if (s == "listbox")
++    {
++      for (std::size_t k = 0; k < c.items.size (); k++)
++        if (c.items[k] == icon)
++          {
++            bool multi = (c.vmax - c.vmin > 1);
++            if (multi && (buttons & 0x101))     // Adjust: add or remove
++              c.on[k] = ! c.on[k];
++            else
++              {
++                for (std::size_t j = 0; j < c.on.size (); j++)
++                  c.on[j] = (j == k);
++              }
++            Matrix v (1, 0);
++            for (std::size_t j = 0; j < c.on.size (); j++)
++              {
++                ui_select (c, c.items[j], c.on[j]);
++                if (c.on[j])
++                  {
++                    v.resize (1, v.numel () + 1);
++                    v(v.numel () - 1) = static_cast<double> (j + 1);
++                  }
++              }
++            ui_post (c.h, "value", octave_value (v), "callback");
++            break;
++          }
++    }
++  else if (s == "popupmenu")
++    {
++      std::vector<riscos_wimp::menu_item> items;
++      for (std::size_t k = 0; k < c.strings.size (); k++)
++        {
++          riscos_wimp::menu_item mi;
++          mi.text = ui_latin1 (c.strings[k]);
++          mi.ticked = (static_cast<int> (c.value) == static_cast<int> (k) + 1);
++          items.push_back (mi);
++        }
++      if (items.empty ())
++        return;
++      int st[10];
++      st[0] = c.win;
++      _swix (Wimp_GetWindowState, _IN (1), st);
++      double h = c.h;
++      riscos_wimp::open_menu ("Choose", items, st[1], st[2],
++                              [h] (const std::vector<int>& path,
++                                   const std::string&)
++        {
++          auto it = s_ctls.find (h);
++          if (path.empty () || it == s_ctls.end ())
++            return;
++          ui_ctl& cc = *it->second;
++          int k = path[0];
++          cc.value = k + 1;
++          if (k < static_cast<int> (cc.strings.size ()) && cc.main_icon >= 0)
++            {
++              int ib[10];
++              ib[0] = cc.win; ib[1] = cc.main_icon;
++              if (! _swix (Wimp_GetIconState, _IN (1), ib))
++                {
++                  std::snprintf (reinterpret_cast<char *> (ib[7]), ib[9], "%s",
++                                 ui_latin1 (cc.strings[k]).c_str ());
++                  int sb[4] = { cc.win, cc.main_icon, 0, 0 };
++                  _swix (Wimp_SetIconState, _IN (1), sb);
++                }
++            }
++          ui_post (h, "value", octave_value (static_cast<double> (k + 1)),
++                   "callback");
++        });
++    }
++  else if (s == "slider")
++    {
++      c.value = ui_slider_value (c, blk[0], blk[1]);
++      ui_place_thumb (c, true);
++      double h = c.h;
++      if (buttons & 0x50)                      // a drag: follow the pointer
++        riscos_wimp::track_drag ([h] (int x, int y)
++          {
++            auto it = s_ctls.find (h);
++            if (it == s_ctls.end ())
++              return;
++            it->second->value = ui_slider_value (*it->second, x, y);
++            ui_place_thumb (*it->second, true);
++          },
++          [h] (int x, int y)
++          {
++            auto it = s_ctls.find (h);
++            if (it == s_ctls.end ())
++              return;
++            it->second->value = ui_slider_value (*it->second, x, y);
++            ui_place_thumb (*it->second, true);
++            ui_post (h, "value", octave_value (it->second->value), "callback");
++          });
++      else
++        ui_post (h, "value", octave_value (c.value), "callback");
++    }
++}
++
++static bool
++ui_event (int win, int reason, int *blk)
++{
++  auto wit = s_ctl_win.find (win);
++  if (wit == s_ctl_win.end ())
++    return false;
++  auto it = s_ctls.find (wit->second);
++  if (it == s_ctls.end ())
++    return false;
++  ui_ctl& c = *it->second;
++  switch (reason)
++    {
++    case 1:
++      ui_redraw (c, blk);
++      return true;
++    case 2:
++      return true;                             // placed by its figure
++    case 6:
++      ui_click (c, blk);
++      return true;
++    case 8:
++      if (blk[6] == 13 && c.style == "edit" && c.main_icon >= 0)
++        {
++          // Return: Octave gets the text, and the callback runs, even if
++          // the text is the same.
++          if (! c.strings.empty ())
++            c.strings[0] += '\x01';            // differs from anything typed
++          ui_commit_edit (c);
++          return true;
++        }
++      return false;
++    case 11:                                   // Lose_Caret
++      ui_commit_edit (c);
++      return true;
++    default:
++      return false;
++    }
++}
++
++static void
++ui_close (ui_ctl& c)
++{
++  if (c.win)
++    {
++      int blk[1] = { c.win };
++      _swix (Wimp_CloseWindow, _IN (1), blk);
++    }
++}
++
++static void
++ui_delete_window (ui_ctl& c)
++{
++  if (! c.win)
++    return;
++  riscos_wimp::remove_window (c.win);
++  s_ctl_win.erase (c.win);
++  int blk[1] = { c.win };
++  _swix (Wimp_DeleteWindow, _IN (1), blk);
++  c.win = 0;
++  c.bufs.clear ();
++  c.items.clear ();
++  c.all_icons.clear ();
++  c.masked.clear ();
++  c.main_icon = c.thumb = c.menu_icon = -1;
++}
++
++// Open a control's window in its figure's window, where it belongs.
++static void
++ui_place (ui_ctl& c)
++{
++  auto fit = s_figs.find (c.fig);
++  if (! c.win || fit == s_figs.end () || ! fit->second.open || ! c.visible)
++    {
++      ui_close (c);
++      return;
++    }
++  fig_window& fw = fit->second;
++  int st[10];
++  st[0] = fw.handle;
++  if (_swix (Wimp_GetWindowState, _IN (1), st) || ! (st[8] & (1 << 16)))
++    return;
++  int xo = riscos_wimp::x_os_per_pixel ();
++  int yo = riscos_wimp::y_os_per_pixel ();
++  int ob[8];
++  ob[0] = c.win;
++  ob[1] = st[1] + static_cast<int> (c.px - 1) * xo;
++  ob[2] = st[2] + static_cast<int> (c.py - 1) * yo;
++  ob[3] = ob[1] + c.w;
++  ob[4] = ob[2] + c.hgt;
++  ob[5] = 0; ob[6] = 0; ob[7] = -1;
++  unsigned flags = (1u << 16) | (1u << 18) | (1u << 20) | (1u << 22);
++  _swix (Wimp_OpenWindow, _INR (1, 4), ob, 0x4B534154, fw.handle, flags);
++}
++
++// All of a figure's controls, panels first (they go behind).
++static void
++ui_place_figure (double fig)
++{
++  std::vector<ui_ctl *> v;
++  for (auto& kv : s_ctls)
++    if (kv.second->fig == fig)
++      v.push_back (kv.second);
++  std::stable_sort (v.begin (), v.end (),
++                    [] (ui_ctl *a, ui_ctl *b) { return a->depth < b->depth; });
++  for (ui_ctl *c : v)
++    ui_place (*c);
++}
++
++// (Re)make a control from its properties.  In the interpreter.
++static void
++ui_build (const graphics_object& go)
++{
++  double h = go.get_handle ().value ();
++  ui_ctl *cp;
++  auto it = s_ctls.find (h);
++  if (it == s_ctls.end ())
++    {
++      cp = new ui_ctl;
++      cp->h = h;
++      s_ctls[h] = cp;
++    }
++  else
++    cp = it->second;
++  ui_ctl& c = *cp;
++  ui_delete_window (c);
++
++  c.fig = figure_of (go);
++  c.type = go.isa ("uicontrol") ? "uicontrol"
++           : go.isa ("uibuttongroup") ? "uibuttongroup" : "uipanel";
++  c.parent = go.get_parent ().value ();
++  c.depth = 0;
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  for (graphics_object p = gh_mgr.get_object (go.get_parent ());
++       p && ! p.isa ("figure"); p = gh_mgr.get_object (p.get_parent ()))
++    c.depth++;
++  if (c.type == "uicontrol")
++    c.depth += 100;                            // controls above panels
++  c.visible = go.get ("visible").string_value () == "on";
++
++  // Where it is: pixels in the figure.
++  interpreter& interp = __get_interpreter__ ();
++  try
++    {
++      octave_value_list r
++        = interp.feval ("getpixelposition", ovl (h, true), 1);
++      Matrix pos = r(0).matrix_value ();
++      c.px = pos(0); c.py = pos(1); c.pw = pos(2); c.ph = pos(3);
++    }
++  catch (const execution_exception&)
++    {
++      interp.recover_from_exception ();
++      return;
++    }
++  int xo = riscos_wimp::x_os_per_pixel ();
++  int yo = riscos_wimp::y_os_per_pixel ();
++  c.w = std::max (8, static_cast<int> (c.pw) * xo);
++  c.hgt = std::max (8, static_cast<int> (c.ph) * yo);
++
++  std::string label;
++  c.strings.clear ();
++  if (c.type == "uicontrol")
++    {
++      const uicontrol::properties& up
++        = dynamic_cast<const uicontrol::properties&> (go.get_properties ());
++      c.style = up.get_style ();
++      c.enabled = up.get_enable () == "on";
++      string_vector sv = up.get_string_vector ();
++      for (octave_idx_type k = 0; k < sv.numel (); k++)
++        c.strings.push_back (sv[k]);
++      if (c.style == "listbox" || c.style == "popupmenu")
++        {
++          // A string with | separators is a list too.
++          if (c.strings.size () == 1
++              && c.strings[0].find ('|') != std::string::npos)
++            {
++              std::string all = c.strings[0];
++              c.strings.clear ();
++              std::size_t p = 0, e;
++              while ((e = all.find ('|', p)) != std::string::npos)
++                {
++                  c.strings.push_back (all.substr (p, e - p));
++                  p = e + 1;
++                }
++              c.strings.push_back (all.substr (p));
++            }
++        }
++      label = c.strings.empty () ? "" : c.strings[0];
++      c.vmin = up.get_min ();
++      c.vmax = up.get_max ();
++      Matrix v = up.get_value ().matrix_value ();
++      c.value = v.numel () > 0 ? v(0) : c.vmin;
++      c.on.assign (c.strings.size (), false);
++      for (octave_idx_type k = 0; k < v.numel (); k++)
++        {
++          int i = static_cast<int> (v(k)) - 1;
++          if (i >= 0 && i < static_cast<int> (c.on.size ()))
++            c.on[i] = true;
++        }
++    }
++  else
++    {
++      c.style = "";
++      c.enabled = true;
++      label = go.get ("title").string_value ();
++    }
++
++  // Its background: a control's own colour; but text, check boxes, radio
++  // buttons and sliders left at the default grey take the colour of what
++  // they are on (figure or panel), so they don't stand out as grey boxes.
++  {
++    graphics_object par = gh_mgr.get_object (go.get_parent ());
++    unsigned parent_bg = 0xFFFFFF00u;
++    if (par && par.isa ("figure"))
++      parent_bg = ui_rgb (par.get ("color"), 0xFFFFFF00u);
++    else if (par)
++      parent_bg = ui_rgb (par.get ("backgroundcolor"), 0xF0F0F000u);
++    octave_value own = go.get ("backgroundcolor");
++    unsigned mine = ui_rgb (own, parent_bg);
++    Matrix m = own.is_defined () ? own.matrix_value () : Matrix ();
++    bool dflt = (m.numel () == 3 && std::abs (m(0) - 0.94) < 0.005
++                 && std::abs (m(1) - 0.94) < 0.005
++                 && std::abs (m(2) - 0.94) < 0.005);
++    bool sits_on = (c.style == "text" || c.style == "checkbox"
++                    || c.style == "radiobutton" || c.style == "slider"
++                    || c.style == "frame" || c.style == "pushbutton"
++                    || c.style == "togglebutton" || c.style == "edit"
++                    || c.style == "popupmenu");
++    c.bg = (sits_on && dflt) ? parent_bg : mine;
++    if (c.style == "listbox")
++      c.bg = 0xFFFFFF00u;
++  }
++
++  // The window: no furniture; we draw its background.
++  bool white = (c.style == "listbox");
++  int list_h = 44 * static_cast<int> (c.strings.size ());
++  bool scroll = (c.style == "listbox" && list_h > c.hgt);
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[0] = 0; def[1] = 0; def[2] = c.w; def[3] = c.hgt;
++  def[6] = -1;
++  def[7] = static_cast<int> (0x80000000u | (scroll ? (1u << 28) : 0));
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 0xFF; col[1] = 2; col[2] = 7; col[3] = 0xFF;   // we draw it
++  (void) white;
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -std::max (c.hgt, scroll ? list_h : 0);
++  def[12] = c.w; def[13] = 0;
++  def[15] = 10 << 12;                          // click, drag, double-click
++  def[16] = 1;
++  if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &c.win))
++    {
++      c.win = 0;
++      return;
++    }
++  s_ctl_win[c.win] = h;
++  int win = c.win;
++  riscos_wimp::add_window (win, [win] (int reason, int *block)
++                           { return ui_event (win, reason, block); });
++
++  const unsigned shade = c.enabled ? 0 : (1u << 22);
++  // Text on the background: the anti-aliasing background colour too.
++  char cval[32];
++  std::snprintf (cval, sizeof (cval), "C000000/%06X", c.bg >> 8);
++  std::string on_bg = cval;
++  std::string text = ui_latin1 (label);
++  const std::string& s = c.style;
++  int W = c.w, H = c.hgt;
++  if (c.type != "uicontrol")
++    {
++      // A channel round it, the title on the line at the top.
++      int ty = text.empty () ? 0 : 40;          // the title above the channel
++      ui_icon (c, 2, -H + 2, W - 2, -ty - 2, 0x17000105u, "", "R4");
++      if (! text.empty ())
++        {
++          // The title on the panel's colour, over the channel's top line.
++          int tw = static_cast<int> (text.size ()) * 16 + 16;
++          ui_icon (c, 8, -40, 8 + tw, 0, 0x17000111u, text, on_bg.c_str ());
++        }
++    }
++  else if (s == "pushbutton" || s == "togglebutton")
++    {
++      c.main_icon = ui_icon (c, 0, -H, W, 0, 0x1700313Du | shade, text, "R5,3");
++      if (s == "togglebutton")
++        ui_select (c, c.main_icon, ui_is_on (c));
++    }
++  else if (s == "checkbox" || s == "radiobutton")
++    {
++      std::string v = (s == "checkbox" ? "Soptoff,opton;" : "Sradiooff,radioon;")
++                      + on_bg;
++      c.main_icon = ui_icon (c, 0, -H, W, 0, 0x17003113u | shade, " " + text,
++                             v.c_str ());
++      ui_select (c, c.main_icon, ui_is_on (c));
++    }
++  else if (s == "edit")
++    {
++      unsigned f = 0x0700F135u | shade;
++      std::string a = go.get ("horizontalalignment").string_value ();
++      if (a == "center")
++        f |= 8;
++      else if (a == "right")
++        f |= 0x200;
++      c.main_icon = ui_icon (c, 0, -H, W, 0, f, text, "Ktar;Pptr_write", 1024);
++    }
++  else if (s == "text")
++    {
++      unsigned f = 0x17000111u | shade;
++      std::string a = go.get ("horizontalalignment").string_value ();
++      if (a == "center")
++        f |= 8;
++      else if (a == "right")
++        f |= 0x200;
++      // Several lines of text: one icon each, from the top.
++      int lh = 40, y = 0;
++      for (std::size_t k = 0; k < std::max<std::size_t> (1, c.strings.size ()); k++)
++        {
++          std::string t = k < c.strings.size () ? ui_latin1 (c.strings[k]) : "";
++          int ic = ui_icon (c, 0, y - lh, W, y, f, t, on_bg.c_str ());
++          if (k == 0)
++            c.main_icon = ic;
++          y -= lh;
++        }
++    }
++  else if (s == "popupmenu")
++    {
++      int k = static_cast<int> (c.value) - 1;
++      std::string t = (k >= 0 && k < static_cast<int> (c.strings.size ()))
++                      ? ui_latin1 (c.strings[k]) : "";
++      int bw = std::min (W / 3, 60);
++      c.main_icon = ui_icon (c, 0, -H, W - bw, 0, 0x0700A135u | shade, t,
++                             "R2", 256);
++      // The pop-up menu arrow: the Wimp's "gright" sprite on its own.
++      c.menu_icon = ui_icon (c, W - bw, -H, W, 0, 0x0000A11Au | shade,
++                             "gright", "");
++    }
++  else if (s == "listbox")
++    {
++      for (std::size_t k = 0; k < c.strings.size (); k++)
++        {
++          int y = -44 * static_cast<int> (k);
++          int ic = ui_icon (c, 0, y - 44, W, y, 0x0700A131u | shade,
++                            ui_latin1 (c.strings[k]), "");
++          c.items.push_back (ic);
++          ui_select (c, ic, c.on[k]);
++        }
++    }
++  else if (s == "slider")
++    {
++      c.vertical = H > W;
++      if (c.vertical)
++        ui_icon (c, W / 2 - 6, -H + 14, W / 2 + 6, -14, 0x17000125u, "", "R2");
++      else
++        ui_icon (c, 14, -H / 2 - 6, W - 14, -H / 2 + 6, 0x17000125u, "", "R2");
++      c.thumb = ui_icon (c, 0, -H, 28, 0, 0x1700A13Du | shade, "", "R5");
++      ui_place_thumb (c, false);
++    }
++  else if (s == "frame")
++    ui_icon (c, 2, -H + 2, W - 2, -2, 0x17000105u, "", "R4");
++
++  ui_place (c);
++}
++
++static void
++ui_destroy (double h)
++{
++  auto it = s_ctls.find (h);
++  if (it == s_ctls.end ())
++    return;
++  ui_delete_window (*it->second);
++  delete it->second;
++  s_ctls.erase (it);
++}
++
++// Again from the properties: every control in a figure (it was resized:
++// normalized positions move).  In the interpreter.
++static void
++ui_rebuild_figure (double fig)
++{
++  std::vector<double> hs;
++  for (auto& kv : s_ctls)
++    if (kv.second->fig == fig)
++      hs.push_back (kv.first);
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  for (double h : hs)
++    {
++      graphics_object go = gh_mgr.get_object (graphics_handle (h));
++      if (go)
++        ui_build (go);
++    }
++  ui_place_figure (fig);
++}
++
+ static void
+ open_window (fig_window& fw, bool front)
+ {
+@@ -1036,6 +1894,9 @@ open_window (fig_window& fw, bool front)
+   _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
+   riscos_wimp::open_toolbar (fw.handle);
+   fw.open = true;
++  for (auto& kv : s_figs)
++    if (&kv.second == &fw)
++      ui_place_figure (kv.first);
+ }
+ 
+ static void
+@@ -1056,6 +1917,9 @@ destroy_window (double h)
+   if (it == s_figs.end ())
+     return;
+   fig_window& fw = it->second;
++  for (auto& kv : s_ctls)
++    if (kv.second->fig == h)
++      ui_delete_window (*kv.second);
+   close_window (fw);
+   riscos_egl::instance ().destroy (fw.surface);
+   if (fw.handle)
+@@ -1117,6 +1981,24 @@ draw_window (double h, fig_window& fw)
+ static void
+ idle_work ()
+ {
++  // Graphics events from controls (callbacks), at the prompt.
++  {
++    static bool busy = false;
++    if (! busy)
++      {
++        busy = true;
++        try
++          {
++            __get_gh_manager__ ().process_events ();
++          }
++        catch (const execution_exception& ee)
++          {
++            __get_interpreter__ ().recover_from_exception ();
++            octave_stdout << "error: " << ee.message () << "\n";
++          }
++        busy = false;
++      }
++  }
+   if (! s_actions.empty ())
+     {
+       std::vector<std::function<void ()>> q;
+@@ -1164,6 +2046,7 @@ idle_work ()
+               catch (const execution_exception&)
+                 { }
+               s_setting_position = false;
++              ui_rebuild_figure (kv.first);       // normalized controls move
+             }
+         }
+       if (fw.dirty && fw.open)
+@@ -1186,6 +2069,18 @@ idle_work ()
+     }
+ }
+ 
++static int
++idle_hook ()
++{
++  static bool busy = false;
++  if (busy || riscos_wimp::reading ())
++    return 0;
++  busy = true;
++  idle_work ();
++  busy = false;
++  return 0;
++}
++
+ class riscos_graphics_toolkit : public base_graphics_toolkit
+ {
+ public:
+@@ -1196,6 +2091,10 @@ public:
+     if (riscos_wimp::active () && ! s_idle_added)
+       {
+         riscos_wimp::add_idle (idle_work);
++        // Also from Octave's event hooks, which waitfor (uiwait) and
++        // keyboard waits run: figures are drawn and control callbacks
++        // run while a script waits.
++        command_editor::add_event_hook (idle_hook);
+         riscos_wimp::add_close_hook ([] ()
+           {
+             std::vector<double> hs;
+@@ -1215,6 +2114,12 @@ public:
+ 
+   bool initialize (const graphics_object& go)
+   {
++    if ((go.isa ("uicontrol") || go.isa ("uipanel")
++         || go.isa ("uibuttongroup")) && riscos_wimp::active ())
++      {
++        ui_build (go);
++        return true;
++      }
+     if (go.isa ("figure") && riscos_wimp::active ())
+       {
+         const figure::properties& fp
+@@ -1248,6 +2153,17 @@ public:
+ 
+   void update (const graphics_object& go, int id)
+   {
++    if (go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uibuttongroup"))
++      {
++        if (! riscos_wimp::active ())
++          return;
++        if (go.isa ("uicontrol"))
++          ui_build (go);
++        else
++          ui_rebuild_figure (figure_of (go));  // its contents move too
++        ui_place_figure (figure_of (go));
++        return;
++      }
+     if (! go.isa ("figure"))
+       return;
+     double h = go.get_handle ().value ();
+@@ -1294,11 +2210,17 @@ public:
+             fw.have_area = true;
+           }
+         fw.dirty = true;
++        ui_rebuild_figure (h);
+       }
+   }
+ 
+   void finalize (const graphics_object& go)
+   {
++    if (go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uibuttongroup"))
++      {
++        ui_destroy (go.get_handle ().value ());
++        return;
++      }
+     if (go.isa ("figure"))
+       destroy_window (go.get_handle ().value ());
+   }
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index d4653df..fe7511a 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -1289,6 +1289,15 @@ poll_once (bool block_wait)
+       }
+       break;
+ 
++    case 11:                                   // Lose_Caret
++      if (blk[0] > 0 && blk[0] != s_console)
++        {
++          auto it = s_windows.find (blk[0]);
++          if (it != s_windows.end ())
++            it->second (reason, blk);
++        }
++      break;
++
+     case 10:                                   // Scroll_Request
+       {
+         auto it = s_windows.find (blk[0]);
+-- 
+2.43.0
+

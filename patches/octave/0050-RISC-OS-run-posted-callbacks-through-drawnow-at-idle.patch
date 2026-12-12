@@ -1,0 +1,260 @@
+From 70ee66dc62f641e208107fca2aa87b379e1a58de Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 01:27:24 +0200
+Subject: [PATCH 50/52] RISC OS: run posted callbacks through drawnow at idle,
+ twice
+
+Clicks on controls, figures, menus, tools and tables count as posted
+events; idle_work then runs drawnow (guarded against re-entry, errors
+reported), and a second drawnow for callbacks posted by the first, such
+as a button group's SelectionChangedFcn.  WimpDebug logs ui_post,
+redraw_figure and draw_window.
+
+---
+ libinterp/corefcn/riscos-toolkit.cc | 84 ++++++++++++++++++++++-------
+ liboctave/util/riscos-wimp.cc       | 14 +++++
+ liboctave/util/riscos-wimp.h        |  4 ++
+ 3 files changed, 82 insertions(+), 20 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index a9d04ad..dec523e 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -273,6 +273,8 @@ bar_pixels (const fig_window& fw)
+ }
+ 
+ static std::map<double, fig_window> s_figs;
++// Graphics events posted from the desktop since idle_work last ran them.
++static int s_posted = 0;
+ static const int k_fig_bar = 52;     // riscos_wimp toolbars are this tall
+ static std::vector<double> s_close_queue;
+ static bool s_setting_position = false;
+@@ -584,6 +586,7 @@ user_tool (double h, double tool)
+       gh_mgr.post_callback (th, on ? "oncallback" : "offcallback");
+     }
+   gh_mgr.post_callback (th, "clickedcallback");
++  s_posted++;
+   (void) h;
+ }
+ 
+@@ -811,6 +814,7 @@ figure_mouse_callbacks (double h, fig_window& fw, int sx, int sy, int b)
+   if (ax)
+     gh_mgr.post_set (fh, "currentaxes", octave_value (ax.get_handle ().value ()),
+                      false);
++  s_posted++;
+   if (has_fcn (fig, "windowbuttondownfcn"))
+     gh_mgr.post_callback (fh, "windowbuttondownfcn", octave_value (button));
+   if (has_fcn (obj, "buttondownfcn"))
+@@ -832,6 +836,7 @@ figure_mouse_callbacks (double h, fig_window& fw, int sx, int sy, int b)
+           {
+             post_current_point (h, qx, qy);
+             gm.post_callback (graphics_handle (h), "windowbuttonmotionfcn");
++            s_posted++;
+           }
+       },
+       [h] (int x, int y)
+@@ -846,6 +851,7 @@ figure_mouse_callbacks (double h, fig_window& fw, int sx, int sy, int b)
+           {
+             post_current_point (h, qx, qy);
+             gm.post_callback (graphics_handle (h), "windowbuttonupfcn");
++            s_posted++;
+           }
+       });
+   return true;
+@@ -919,6 +925,7 @@ figure_key (double h, int key)
+   ev.assign ("Source", h);
+   ev.assign ("EventName", "KeyPress");
+   graphics_handle fh (h);
++  s_posted++;
+   gh_mgr.post_set (fh, "currentcharacter", octave_value (ch), false);
+   if (has_fcn (fig, "windowkeypressfcn"))
+     gh_mgr.post_callback (fh, "windowkeypressfcn", octave_value (ev));
+@@ -982,6 +989,7 @@ uimenu_chosen (const std::vector<menu_node>& nodes, const std::vector<int>& p,
+     return;
+   gh_manager& gh_mgr = __get_gh_manager__ ();
+   gh_mgr.post_callback (graphics_handle (h), "menuselectedfcn");
++  s_posted++;
+ }
+ 
+ // Open a uicontextmenu, if the object under the pointer (axes, else the
+@@ -1013,6 +1021,7 @@ context_menu (double h, fig_window& fw, int sx, int sy)
+     post_current_point (h, px, py);
+   if (has_fcn (menu, "callback"))
+     gh_mgr.post_callback (menu.get_handle (), "callback");
++  s_posted++;
+   auto items = std::make_shared<std::vector<riscos_wimp::menu_item>> ();
+   auto nodes = std::make_shared<std::vector<menu_node>> ();
+   uimenu_tree (menu, *items, *nodes);
+@@ -1683,13 +1692,15 @@ ui_slider_value (ui_ctl& c, int sx, int sy)
+ 
+ // Octave runs posted graphics events in pause, drawnow and waitfor (an
+ // event hook), and idle_work runs them at the prompt.
+-static void ui_event_hook_on () { }
++static void ui_event_hook_on () { s_posted++; }
+ 
+ // Set a property and run a callback, as graphics events.
+ static void
+ ui_post (double h, const std::string& prop, const octave_value& v,
+          const std::string& cb)
+ {
++  if (riscos_wimp::debugging ())
++    riscos_wimp::debug_log ("ui_post " + std::to_string (h) + " " + prop + " " + cb);
+   gh_manager& gh_mgr = __get_gh_manager__ ();
+   graphics_handle gh (h);
+   if (! prop.empty ())
+@@ -1895,6 +1906,7 @@ ui_click (ui_ctl& c, int *blk)
+             ev.assign ("EventName", "CellSelection");
+             gh_mgr.post_callback (graphics_handle (c.h), "cellselectioncallback",
+                                   octave_value (ev));
++            s_posted++;
+             break;
+           }
+       return;
+@@ -2634,6 +2646,8 @@ draw_window (double h, fig_window& fw)
+     return;
+ 
+   show_mode (h);                               // rotate3d etc. may have changed it
++  if (riscos_wimp::debugging ())
++    riscos_wimp::debug_log ("draw_window " + std::to_string (h));
+   riscos_egl& egl = riscos_egl::instance ();
+   egl.make_current (fw.surface);
+   int w = 0, hh = 0;
+@@ -2671,24 +2685,44 @@ draw_window (double h, fig_window& fw)
+ static void
+ idle_work ()
+ {
+-  // Graphics events from controls (callbacks), at the prompt.
+-  {
+-    static bool busy = false;
+-    if (! busy)
+-      {
+-        busy = true;
+-        try
+-          {
+-            __get_gh_manager__ ().process_events ();
+-          }
+-        catch (const execution_exception& ee)
+-          {
+-            __get_interpreter__ ().recover_from_exception ();
+-            octave_stdout << "error: " << ee.message () << "\n";
+-          }
+-        busy = false;
+-      }
+-  }
++  // Graphics events from controls and figures (callbacks), at the prompt:
++  // drawnow runs Octave's event queue and then draws what changed.  The
++  // flag is cleared however the call ends (an interrupt left it set once,
++  // and then no callback ran again).
++  if (s_posted)
++    {
++      static bool busy = false;
++      if (! busy)
++        {
++          busy = true;
++          s_posted = 0;
++          interpreter& interp = __get_interpreter__ ();
++          if (riscos_wimp::debugging ())
++            riscos_wimp::debug_log ("idle: drawnow for posted events (reading "
++                                    + std::to_string (riscos_wimp::reading ()) + ")");
++          try
++            {
++              // Twice: a callback run by the first can post another (a
++              // button group's SelectionChangedFcn follows the new
++              // SelectedObject), which would otherwise wait for the next
++              // event.  The second call draws only what changed.
++              interp.feval ("drawnow");
++              interp.feval ("drawnow");
++            }
++          catch (const execution_exception& ee)
++            {
++              interp.recover_from_exception ();
++              octave_stdout << "error: " << ee.message () << "\n";
++            }
++          catch (const interrupt_exception&)
++            {
++              interp.recover_from_exception ();
++            }
++          catch (...)
++            { }
++          busy = false;
++        }
++    }
+   if (! s_actions.empty ())
+     {
+       std::vector<std::function<void ()>> q;
+@@ -2802,7 +2836,15 @@ idle_hook ()
+   if (busy || riscos_wimp::reading ())
+     return 0;
+   busy = true;
+-  idle_work ();
++  try
++    {
++      idle_work ();
++    }
++  catch (...)
++    {
++      busy = false;
++      throw;
++    }
+   busy = false;
+   return 0;
+ }
+@@ -2866,6 +2908,8 @@ public:
+   void redraw_figure (const graphics_object& go) const
+   {
+     double h = figure_of (go);
++    if (riscos_wimp::debugging ())
++      riscos_wimp::debug_log ("redraw_figure " + std::to_string (h));
+     auto it = s_figs.find (h);
+     if (it != s_figs.end ())
+       draw_window (h, it->second);
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 23c4212..4a7655e 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -140,6 +140,18 @@ dbg (const char *fmt, ...)
+   std::fclose (f);
+ }
+ 
++void
++debug_log (const std::string& s)
++{
++  dbg ("%s", s.c_str ());
++}
++
++bool
++debugging ()
++{
++  return s_dbg;
++}
++
+ // Icon bar menu: Console, the extra items, Clear, Quit.
+ struct menu_extra
+ {
+@@ -3809,6 +3821,8 @@ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+ void show_console () { }
+ void keep_caret_in (int, bool) { }
++void debug_log (const std::string&) { }
++bool debugging () { return false; }
+ void show_text_window_line (int, int) { }
+ int show_grid (int, const grid_spec&, int, int, int, int, const grid_edit_handler&,
+                const grid_open_handler&, const std::function<void ()>&) { return 0; }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 9ddc7a4..0341df1 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -295,6 +295,10 @@ extern OCTAVE_API int show_grid (int handle, const grid_spec& spec,
+                                  const std::function<void ()>& closed);
+ extern OCTAVE_API void close_grid (int handle);
+ 
++// A line in <Wimp$ScrapDir>.OctaveDbg when Octave$WimpDebug is set.
++extern OCTAVE_API void debug_log (const std::string& s);
++extern OCTAVE_API bool debugging ();
++
+ // The screen's size in OS units.
+ extern OCTAVE_API void screen_size (int& w, int& h);
+ 
+-- 
+2.43.0
+

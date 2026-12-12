@@ -2,7 +2,7 @@
 
 A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
 
-**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos1.zip` with SparkFS or another unzipper that keeps RISC OS filetypes, then double-click `!Octave`.
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos2.zip` with SparkFS or another unzipper that keeps RISC OS filetypes, then double-click `!Octave`.
 
 ![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
 
@@ -10,6 +10,8 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
 |---|---|
 | ![A 3D surface, rotated with the mouse](screenshots/surface-figure.png) | ![Domain colouring of a complex function](screenshots/domain-colouring.png) |
 | ![The Study window: datasets, columns and recorded steps](screenshots/study-window.png) | ![A study published as a web page, in NetSurf](screenshots/published-report.png) |
+| ![A figure with controls: slider, buttons, check box, lists](screenshots/controls.png) | ![Dialog boxes from scripts: questdlg, inputdlg, listdlg](screenshots/dialogs.png) |
+| ![The Debug window stopped at a breakpoint](screenshots/debugger.png) | ![The variable editor](screenshots/variable-editor.png) |
 
 ## What works
 - The Octave language and its function library:
@@ -19,13 +21,14 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
   - classdef classes, strings, cells and structs.
 - Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them as PNG or JPEG.
 - Console, Files, Workspace, Command History and Help windows, each with a toolbar.
+- Dialog boxes from scripts: `questdlg`, `inputdlg`, `listdlg`, `msgbox`, `errordlg`, `waitbar`, `uigetfile`, `uiputfile` and `uigetdir`.
+- Controls in figures: `uicontrol` (every style), `uipanel`, `uibuttongroup`, `uimenu`, `uicontextmenu`, `uitable`, toolbar buttons, mouse and key callbacks, `ginput`.
+- A debugger window (breakpoints, Step, Step in, Step out, Continue) and a variable editor (`openvar`).
 - The Study window builds a data study from menus (CSV import, tidy, plot, fit) and publishes it as a web page.
 - `publish`, `help`, `doc` and `pkg`. Zip and tar go through SparkFS.
 - A user guide (HTML, in `!Octave.Guide`).
 
 Not yet working:
-- dialog boxes from scripts (`uigetfile`, `questdlg`) and uicontrols;
-- the debugger view and the variable editor;
 - PDF and other vector output;
 - Java.
 
@@ -36,7 +39,7 @@ Not yet working:
 - SparkFS and NetSurf.
 - At least 128 MB of free memory.
 
-Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46c) and on RISC OS on Linux.
+Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46) and on RISC OS on Linux.
 
 ## This repository
 | Folder | What's in it |

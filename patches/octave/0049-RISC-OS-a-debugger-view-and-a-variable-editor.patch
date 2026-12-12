@@ -1,0 +1,869 @@
+From a9b368501f5f3a000629dd27c22042ffae39476c Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:55:52 +0200
+Subject: [PATCH 49/52] RISC OS: a debugger view and a variable editor
+
+- Debug window (icon bar menu Debug, or opens itself when Octave stops in
+  the debugger): the function's source with line numbers, ">" at the
+  line it stopped at (highlighted, scrolled into view) and "*" at
+  breakpoints (update_breakpoint).  Its bar: Step, Step in, Step out,
+  Continue, Quit debug, Edit (StrongED), and a field to show any
+  function.  Double-click a line to set or clear a breakpoint.
+- Variable editor (openvar, or double-click in Workspace, or its menu):
+  a grid window.  Real matrices have writable cells (Return or leaving
+  the cell runs NAME(r,c) = value); structs show their fields, struct
+  arrays a row per element, cells their contents; double-click a part to
+  open it.  Open editors show the value again after each command.
+- riscos_wimp: grids (show_grid, close_grid) and show_text_window_line.
+
+---
+ libinterp/corefcn/riscos-desktop.cc | 425 +++++++++++++++++++++++++++-
+ liboctave/util/riscos-wimp.cc       | 287 +++++++++++++++++++
+ liboctave/util/riscos-wimp.h        |  26 ++
+ 3 files changed, 735 insertions(+), 3 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index 464bc83..6d66592 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -17,7 +17,10 @@
+ #include <algorithm>
+ #include <cctype>
+ #include <fstream>
++#include <deque>
+ #include <list>
++#include <map>
++#include <set>
+ #include <memory>
+ #include <sstream>
+ #include <string>
+@@ -488,6 +491,8 @@ public:
+     add_menu_item ("History", [this] () { show_command_history (); });
+     add_menu_item ("Files", [this] () { show_file_browser (); });
+     add_menu_item ("Study", [] () { riscos_study::show (); });
++    add_menu_item ("Debug", [this] () { show_debug (); });
++    add_idle ([this] () { variables_idle (); });
+     add_menu_item ("User guide", [] () { open_user_guide (); });
+ 
+     m_dir = sys::env::get_current_directory ();
+@@ -747,6 +752,8 @@ public:
+                [] (const row& a, const row& b) { return a.name < b.name; });
+     m_scope = (debug ? "debug" : top_level ? "top level" : "function");
+     update_workspace_window ();
++    if (! m_vars.empty ())
++      m_vars_dirty = true;
+   }
+ 
+   void clear_workspace ()
+@@ -776,6 +783,405 @@ public:
+     update_history_window ();
+   }
+ 
++
++  // ---- the debugger view ----
++
++  // The Debug window: the source of the function being debugged, with
++  // the line it stopped at (">") and breakpoints ("*"); a bar to step,
++  // continue or stop.  Double-click a line to set or clear a breakpoint.
++  void create_debug_window ()
++  {
++    using namespace riscos_wimp;
++    int sw, sh;
++    screen_size (sw, sh);
++    m_debug = create_text_window ("Debug", sw * 22 / 100, sh * 18 / 100,
++                                  sw * 50 / 100, sh * 55 / 100,
++                                  [this] (int line, int buttons)
++                                  { debug_click (line, buttons); });
++    if (! m_debug)
++      return;
++    std::vector<tool_item> t (7);
++    t[0].label = "Step";
++    t[1].label = "Step in";
++    t[2].label = "Step out";
++    t[3].label = "Continue";
++    t[4].label = "Quit debug";
++    t[5].label = "Edit";
++    t[5].gap_before = true;
++    t[6].field = true;
++    t[6].field_chars = 18;
++    t[6].gap_before = true;
++    create_toolbar (m_debug, t, [this] (int i, const std::string& w)
++                    { debug_tool (i, w); });
++    update_debug_window ();
++  }
++
++  void show_debug ()
++  {
++    if (! m_debug)
++      create_debug_window ();
++    update_debug_window ();
++    riscos_wimp::open_text_window (m_debug);
++    if (m_dbg_line > 0)
++      riscos_wimp::show_text_window_line (m_debug, m_dbg_line - 1);
++  }
++
++  void load_source (const std::string& file)
++  {
++    if (file == m_dbg_file && ! m_dbg_src.empty ())
++      return;
++    m_dbg_file = file;
++    m_dbg_src.clear ();
++    std::ifstream in (file);
++    std::string l;
++    while (std::getline (in, l))
++      {
++        if (! l.empty () && l.back () == '\r')
++          l.pop_back ();
++        m_dbg_src.push_back (l);
++      }
++  }
++
++  // The function's name for dbstop: the file's name without .m.
++  std::string debug_fcn () const
++  {
++    std::string f = m_dbg_file;
++    std::size_t s = f.find_last_of ("/");
++    if (s != std::string::npos)
++      f = f.substr (s + 1);
++    if (f.size () > 2 && f.compare (f.size () - 2, 2, ".m") == 0)
++      f.resize (f.size () - 2);
++    return f;
++  }
++
++  void update_debug_window ()
++  {
++    if (! m_debug)
++      return;
++    std::vector<std::string> lines;
++    if (m_dbg_file.empty ())
++      {
++        lines.push_back ("\002No function shown.  Type a function's name in"
++                         " the bar's field, or");
++        lines.push_back ("\002stop at a breakpoint (dbstop) or an error"
++                         " (dbstop if error).");
++      }
++    const std::set<int>& bp = m_breaks[m_dbg_file];
++    for (std::size_t k = 0; k < m_dbg_src.size (); k++)
++      {
++        int n = static_cast<int> (k) + 1;
++        char pre[16];
++        std::snprintf (pre, sizeof (pre), "%c%c%4d  ",
++                       n == m_dbg_line ? '>' : ' ', bp.count (n) ? '*' : ' ', n);
++        lines.push_back (pre + m_dbg_src[k]);
++      }
++    riscos_wimp::set_text_window_lines (m_debug, lines);
++    riscos_wimp::set_text_window_selected (m_debug, m_dbg_line > 0 ? m_dbg_line - 1 : -1);
++    std::string title = "Debug";
++    if (! m_dbg_file.empty ())
++      title += ": " + debug_fcn ();
++    if (m_dbg_line > 0)
++      title += " (stopped at line " + std::to_string (m_dbg_line) + ")";
++    riscos_wimp::set_text_window_title (m_debug, title);
++  }
++
++  void debug_click (int line, int buttons)
++  {
++    if (! (buttons & 4) || m_dbg_file.empty ()
++        || line < 0 || line >= static_cast<int> (m_dbg_src.size ()))
++      return;
++    int n = line + 1;
++    bool on = m_breaks[m_dbg_file].count (n) != 0;
++    char cmd[256];
++    std::snprintf (cmd, sizeof (cmd), "%s (\"%s\", \"%d\");",
++                   on ? "dbclear" : "dbstop", debug_fcn ().c_str (), n);
++    riscos_wimp::queue_command (cmd);
++  }
++
++  void debug_tool (int i, const std::string& w)
++  {
++    static const char *cmds[] = { "dbstep", "dbstep in", "dbstep out",
++                                  "dbcont", "dbquit" };
++    if (i >= 0 && i <= 4)
++      {
++        if (m_debugging)
++          riscos_wimp::queue_command (cmds[i]);
++      }
++    else if (i == 5)
++      {
++        if (! m_dbg_file.empty ())
++          edit_file (m_dbg_file);
++      }
++    else if (i == 6 && ! w.empty ())
++      m_show_fcn.push_back (w);
++  }
++
++  void enter_debugger_event (const std::string& fcn_name,
++                             const std::string& file, int line)
++  {
++    m_debugging = true;
++    std::string f = file.empty () ? fcn_name : file;
++    load_source (f);
++    m_dbg_line = line;
++    show_debug ();
++  }
++
++  void execute_in_debugger_event (const std::string& file, int line)
++  {
++    if (! file.empty ())
++      load_source (file);
++    m_dbg_line = line;
++    if (m_debug)
++      {
++        update_debug_window ();
++        riscos_wimp::show_text_window_line (m_debug, line - 1);
++      }
++  }
++
++  void exit_debugger_event ()
++  {
++    m_debugging = false;
++    m_dbg_line = -1;
++    update_debug_window ();
++  }
++
++  void update_breakpoint (bool insert, const std::string& file, int line,
++                          const std::string&)
++  {
++    if (insert)
++      m_breaks[file].insert (line);
++    else
++      m_breaks[file].erase (line);
++    if (m_debug && file == m_dbg_file)
++      update_debug_window ();
++  }
++
++  // ---- the variable editor ----
++
++  void edit_variable (const std::string& name, const octave_value& val)
++  {
++    show_variable (name, val);
++  }
++
++  struct var_editor
++  {
++    std::string expr;
++    int win = 0;
++  };
++
++  void show_variable (const std::string& expr, const octave_value& val)
++  {
++    riscos_wimp::grid_spec g;
++    g.title = expr + "  (" + val.get_dims_str () + " " + val.class_name () + ")";
++    std::vector<std::string> opens;            // the expression each cell opens
++    int ncols = 0;
++    auto short_text = [] (const octave_value& v) -> std::string
++      {
++        if (v.is_string () && v.rows () <= 1)
++          return v.string_value ();
++        if ((v.isnumeric () || v.islogical ()) && v.numel () == 1)
++          {
++            std::ostringstream b;
++            try { v.short_disp (b); } catch (...) { }
++            return b.str ();
++          }
++        return "[" + v.get_dims_str () + " " + v.class_name () + "]";
++      };
++    const int max_r = 200, max_c = 50;
++    if ((val.isnumeric () || val.islogical ()) && val.ndims () == 2
++        && ! val.iscomplex ())
++      {
++        Matrix m = val.matrix_value ();
++        int nr = std::min<int> (m.rows (), max_r);
++        int nc = std::min<int> (m.columns (), max_c);
++        for (int i = 0; i < nr; i++)
++          {
++            g.row_names.push_back (std::to_string (i + 1));
++            std::vector<std::string> row;
++            for (int j = 0; j < nc; j++)
++              {
++                char b[40];
++                std::snprintf (b, sizeof (b), "%.10g", m(i, j));
++                row.push_back (b);
++              }
++            g.cells.push_back (row);
++          }
++        for (int j = 0; j < nc; j++)
++          g.col_names.push_back (std::to_string (j + 1));
++        g.editable = true;
++        g.right_align = true;
++        if (m.rows () > max_r || m.columns () > max_c)
++          g.title += "  (the first " + std::to_string (nr) + " by "
++                     + std::to_string (nc) + ")";
++      }
++    else if (val.isstruct () && val.numel () == 1)
++      {
++        octave_scalar_map s = val.scalar_map_value ();
++        g.col_names.push_back ("Value");
++        for (auto it = s.begin (); it != s.end (); it++)
++          {
++            std::string k = s.key (it);
++            g.row_names.push_back (k);
++            g.cells.push_back ({ short_text (s.contents (it)) });
++            opens.push_back (expr + "." + k);
++          }
++        ncols = 1;
++      }
++    else if (val.isstruct ())
++      {
++        octave_map s = val.map_value ();
++        string_vector keys = s.keys ();
++        octave_idx_type n = std::min<octave_idx_type> (s.numel (), max_r);
++        for (octave_idx_type k = 0; k < keys.numel (); k++)
++          g.col_names.push_back (keys(k));
++        for (octave_idx_type i = 0; i < n; i++)
++          {
++            g.row_names.push_back (std::to_string (i + 1));
++            std::vector<std::string> row;
++            for (octave_idx_type k = 0; k < keys.numel (); k++)
++              {
++                Cell c = s.contents (keys(k));
++                row.push_back (short_text (c(i)));
++                opens.push_back (expr + "(" + std::to_string (i + 1) + ")."
++                                 + keys(k));
++              }
++            g.cells.push_back (row);
++          }
++        ncols = static_cast<int> (keys.numel ());
++      }
++    else if (val.iscell () && val.ndims () == 2)
++      {
++        Cell c = val.cell_value ();
++        int nr = std::min<int> (c.rows (), max_r);
++        int nc = std::min<int> (c.columns (), max_c);
++        for (int j = 0; j < nc; j++)
++          g.col_names.push_back (std::to_string (j + 1));
++        for (int i = 0; i < nr; i++)
++          {
++            g.row_names.push_back (std::to_string (i + 1));
++            std::vector<std::string> row;
++            for (int j = 0; j < nc; j++)
++              {
++                row.push_back (short_text (c(i, j)));
++                opens.push_back (expr + "{" + std::to_string (i + 1) + ","
++                                 + std::to_string (j + 1) + "}");
++              }
++            g.cells.push_back (row);
++          }
++        ncols = nc;
++      }
++    else
++      {
++        // Text, complex numbers, objects: as Octave shows them.
++        std::ostringstream b;
++        try { val.print_raw (b); } catch (...) { }
++        std::istringstream in (b.str ());
++        std::string l;
++        while (std::getline (in, l) && g.cells.size () < 400)
++          g.cells.push_back ({ l });
++      }
++
++    var_editor *ve = nullptr;
++    for (auto& v : m_vars)
++      if (v.expr == expr)
++        ve = &v;
++    if (! ve)
++      {
++        m_vars.push_back (var_editor ());
++        ve = &m_vars.back ();
++        ve->expr = expr;
++      }
++    int sw, sh;
++    riscos_wimp::screen_size (sw, sh);
++    int k = static_cast<int> (m_vars.size ());
++    std::string e = expr;
++    auto ed = [this, e] (int r, int c, const std::string& text)
++      {
++        riscos_wimp::queue_command (e + "(" + std::to_string (r + 1) + ","
++                                    + std::to_string (c + 1) + ") = "
++                                    + text + ";");
++      };
++    auto op = [this, opens, ncols] (int r, int c)
++      {
++        std::size_t i = static_cast<std::size_t> (r) * std::max (1, ncols) + c;
++        if (i < opens.size ())
++          m_open_vars.push_back (opens[i]);
++      };
++    auto cl = [this, e] ()
++      {
++        // Closed: forget it (the window goes later, not inside its own
++        // event handler).
++        for (auto it = m_vars.begin (); it != m_vars.end (); it++)
++          if (it->expr == e)
++            {
++              m_dead_grids.push_back (it->win);
++              m_vars.erase (it);
++              break;
++            }
++      };
++    ve->win = riscos_wimp::show_grid (ve->win, g, sw * (20 + 3 * k) / 100,
++                                      sh * (25 - 2 * k) / 100,
++                                      sw * 45 / 100, sh * 50 / 100, ed, op, cl);
++  }
++
++  // Between commands: variables to open, and open ones to show again.
++  void variables_idle ()
++  {
++    for (int w : m_dead_grids)
++      riscos_wimp::close_grid (w);
++    m_dead_grids.clear ();
++    if (m_show_fcn.size ())
++      {
++        std::vector<std::string> q;
++        q.swap (m_show_fcn);
++        for (auto& n : q)
++          {
++            try
++              {
++                octave_value_list r = m_interp.feval ("which", ovl (n), 1);
++                std::string f = r.length () > 0 ? r(0).string_value () : "";
++                if (f.empty ())
++                  {
++                    octave_stdout << "Debug: there's no function or script '"
++                                  << n << "'\n";
++                    continue;
++                  }
++                m_dbg_src.clear ();
++                load_source (f);
++                if (! m_debugging)
++                  m_dbg_line = -1;
++                show_debug ();
++              }
++            catch (const execution_exception&)
++              {
++                m_interp.recover_from_exception ();
++              }
++          }
++      }
++    std::vector<std::string> want;
++    want.swap (m_open_vars);
++    if (m_vars_dirty)
++      {
++        m_vars_dirty = false;
++        for (auto& v : m_vars)
++          want.push_back (v.expr);
++      }
++    for (auto& e : want)
++      {
++        try
++          {
++            int status = 0;
++            octave_value_list r = m_interp.eval_string (e, true, status, 1);
++            if (r.length () > 0 && r(0).is_defined ())
++              show_variable (e, r(0));
++          }
++        catch (const execution_exception&)
++          {
++            m_interp.recover_from_exception ();
++          }
++      }
++  }
++
+ private:
+ 
+   struct row
+@@ -823,8 +1229,8 @@ private:
+     int i = line - 2;
+     if (i < 0 || i >= static_cast<int> (m_names.size ()))
+       return;
+-    if (buttons & 4)                           // double-click: show it
+-      riscos_wimp::queue_command (m_names[i]);
++    if (buttons & 4)                           // double-click: the editor
++      m_open_vars.push_back (m_names[i]);
+   }
+ 
+   // ---- history ----
+@@ -877,7 +1283,8 @@ private:
+       field ("Save" + t, "Save as", v + ".mat", ! have, true),
+       field ("Save workspace", "Save as", "workspace.mat"),
+       field ("Load data", "File", "workspace.mat"),
+-      item ("Clear workspace")
++      item ("Clear workspace", false, true),
++      item ("Variable editor" + t, ! have)
+     };
+   }
+ 
+@@ -909,6 +1316,7 @@ private:
+       case 6: if (! w.empty ()) run ("save (" + quote (w) + ")"); break;
+       case 7: if (! w.empty ()) run ("load (" + quote (w) + ")"); break;
+       case 8: run ("clear"); break;
++      case 9: if (have) m_open_vars.push_back (v); break;
+       }
+   }
+ 
+@@ -1028,6 +1436,17 @@ private:
+   std::vector<std::string> m_see_also;
+   bool m_have_filer = false;
+   std::vector<row> m_rows;
++  int m_debug = 0;
++  bool m_debugging = false;
++  std::string m_dbg_file;
++  int m_dbg_line = -1;
++  std::vector<std::string> m_dbg_src;
++  std::map<std::string, std::set<int>> m_breaks;
++  std::vector<std::string> m_show_fcn;
++  std::deque<var_editor> m_vars;
++  std::vector<std::string> m_open_vars;
++  bool m_vars_dirty = false;
++  std::vector<int> m_dead_grids;
+   std::vector<std::string> m_names;
+   std::string m_scope;
+   std::vector<std::string> m_hist;
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 8237928..23c4212 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -1896,6 +1896,29 @@ scroll_text_window_to_end (int handle)
+   open_toolbar (handle);
+ }
+ 
++void
++show_text_window_line (int handle, int line)
++{
++  auto it = s_text_windows.find (handle);
++  if (it == s_text_windows.end () || line < 0)
++    return;
++  text_window& tw = *it->second;
++  int st[10];
++  st[0] = handle;
++  if (_swix (Wimp_GetWindowState, _INR (1, 2), st, 0) || ! (st[8] & (1 << 16)))
++    return;
++  int vis_h = st[4] - st[2] - tw.top;
++  int y_top = s_margin + line * s_lh;             // the line's top, down from 0
++  int y_bot = y_top + s_lh;
++  int sy = -st[6];                                // scrolled this far down
++  if (y_top < sy || y_bot > sy + vis_h)
++    {
++      st[6] = -std::max (0, y_top - vis_h / 3);
++      _swix (Wimp_OpenWindow, _INR (1, 2), st, 0);
++      open_toolbar (handle);
++    }
++}
++
+ void
+ set_text_window_title (int handle, const std::string& t)
+ {
+@@ -2524,6 +2547,266 @@ add_idle (const std::function<void ()>& f)
+   s_idle.push_back (f);
+ }
+ 
++
++static std::string from_latin1 (const char *s);
++static int text_width (const std::string& s);
++
++// ---- Grids (the variable editor) ----
++
++struct grid_window
++{
++  int handle = 0;
++  char title[128] = "";
++  std::deque<std::vector<char>> bufs;
++  struct cell { int icon; int r, c; std::string text; bool edit; };
++  std::vector<cell> cells;
++  grid_edit_handler edit;
++  grid_open_handler open;
++  std::function<void ()> closed;
++};
++
++static std::map<int, grid_window *> s_grids;
++
++static int
++grid_icon (grid_window& g, int x0, int y0, int x1, int y1, unsigned flags,
++           const std::string& text, const char *valid, std::size_t cap = 0)
++{
++  g.bufs.emplace_back (std::max (cap, text.size () + 1), '\0');
++  std::vector<char>& buf = g.bufs.back ();
++  std::memcpy (buf.data (), text.c_str (), text.size ());
++  g.bufs.emplace_back (valid, valid + std::strlen (valid) + 1);
++  int ib[9];
++  ib[0] = g.handle;
++  ib[1] = x0; ib[2] = y0; ib[3] = x1; ib[4] = y1;
++  ib[5] = static_cast<int> (flags);
++  ib[6] = reinterpret_cast<int> (buf.data ());
++  ib[7] = reinterpret_cast<int> (g.bufs.back ().data ());
++  ib[8] = static_cast<int> (buf.size ());
++  int icon = -1;
++  if (_swix (Wimp_CreateIcon, _IN (1) | _OUT (0), ib, &icon))
++    return -1;
++  return icon;
++}
++
++static void
++grid_commit (grid_window& g, int only_icon = -1)
++{
++  for (auto& cl : g.cells)
++    {
++      if (! cl.edit || (only_icon >= 0 && cl.icon != only_icon))
++        continue;
++      int ib[10];
++      ib[0] = g.handle; ib[1] = cl.icon;
++      if (_swix (Wimp_GetIconState, _IN (1), ib))
++        continue;
++      std::string now = from_latin1 (reinterpret_cast<char *> (ib[7]));
++      if (now == cl.text)
++        continue;
++      cl.text = now;
++      if (g.edit)
++        g.edit (cl.r, cl.c, now);
++    }
++}
++
++static bool
++grid_event (int handle, int reason, int *blk)
++{
++  auto it = s_grids.find (handle);
++  if (it == s_grids.end ())
++    return false;
++  grid_window& g = *it->second;
++  switch (reason)
++    {
++    case 2:
++      _swix (Wimp_OpenWindow, _INR (1, 2), blk, 0);
++      return true;
++    case 3:
++      {
++        grid_commit (g);
++        int b[1] = { handle };
++        _swix (Wimp_CloseWindow, _IN (1), b);
++        if (g.closed)
++          g.closed ();
++        return true;
++      }
++    case 6:
++      if (blk[2] & 5)                          // double-click: open it
++        for (auto& cl : g.cells)
++          if (cl.icon == blk[4] && g.open)
++            {
++              g.open (cl.r, cl.c);
++              break;
++            }
++      return true;
++    case 8:
++      if (blk[6] == 13)
++        {
++          grid_commit (g, blk[1]);
++          return true;
++        }
++      return false;
++    case 11:
++      grid_commit (g);
++      return true;
++    case 10:                                   // Scroll_Request
++      {
++        int st[10];
++        st[0] = handle;
++        _swix (Wimp_GetWindowState, _INR (1, 2), st, 0);
++        int dy = blk[9] * 88, dx = blk[8] * 160;
++        st[5] += dx;
++        st[6] += dy;
++        _swix (Wimp_OpenWindow, _INR (1, 2), st, 0);
++        return true;
++      }
++    default:
++      return false;
++    }
++}
++
++int
++show_grid (int handle, const grid_spec& spec, int x, int y, int w, int h,
++           const grid_edit_handler& edit, const grid_open_handler& open,
++           const std::function<void ()>& closed)
++{
++  if (! s_active)
++    return 0;
++  // Again where it was, if it was open.
++  int st[10] = { 0 };
++  bool reopen = false;
++  if (handle && s_grids.count (handle))
++    {
++      st[0] = handle;
++      if (! _swix (Wimp_GetWindowState, _INR (1, 2), st, 0) && (st[8] & (1 << 16)))
++        reopen = true;
++      grid_window *old = s_grids[handle];
++      remove_window (handle);
++      int b[1] = { handle };
++      _swix (Wimp_DeleteWindow, _IN (1), b);
++      s_grids.erase (handle);
++      delete old;
++    }
++
++  grid_window *gp = new grid_window;
++  grid_window& g = *gp;
++  g.edit = edit;
++  g.open = open;
++  g.closed = closed;
++  std::snprintf (g.title, sizeof (g.title), "%s", to_latin1 (spec.title).c_str ());
++
++  const int row_h = 44;
++  std::size_t nr = spec.cells.size ();
++  std::size_t nc = 0;
++  for (auto& r : spec.cells)
++    nc = std::max (nc, r.size ());
++  int rn_w = 0;
++  for (auto& s : spec.row_names)
++    rn_w = std::max (rn_w, text_width (to_latin1 (s)) + 24);
++  std::vector<int> cw (nc, 160);
++  for (std::size_t j = 0; j < nc; j++)
++    {
++      if (j < spec.col_names.size ())
++        cw[j] = std::max (cw[j], text_width (to_latin1 (spec.col_names[j])) + 24);
++      for (std::size_t i = 0; i < nr; i++)
++        if (j < spec.cells[i].size ())
++          cw[j] = std::max (cw[j], text_width (to_latin1 (spec.cells[i][j])) + 32);
++      cw[j] = std::min (cw[j], 900);
++    }
++  bool header = ! spec.col_names.empty ();
++  int tw = rn_w, th = row_h * (static_cast<int> (nr) + (header ? 1 : 0));
++  for (int v : cw)
++    tw += v;
++  tw = std::max (tw, 400);
++  th = std::max (th, 88);
++
++  int def[22];
++  std::memset (def, 0, sizeof (def));
++  def[0] = x; def[1] = y; def[2] = x + std::min (w, tw + 40);
++  def[3] = y + std::min (h, th + 4);
++  def[6] = -1;
++  def[7] = static_cast<int> (0xFF000002u);     // all furniture, moveable
++  unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
++  col[0] = 7; col[1] = 2; col[2] = 7; col[3] = 1;
++  col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
++  def[10] = 0; def[11] = -th; def[12] = tw; def[13] = 0;
++  def[14] = 0x0000013D;
++  def[15] = 10 << 12;
++  def[16] = 1;
++  def[17] = (64 << 16) | 200;
++  def[18] = reinterpret_cast<int> (g.title);
++  def[19] = -1;
++  def[20] = sizeof (g.title);
++  if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &g.handle))
++    {
++      delete gp;
++      return 0;
++    }
++  int y0 = 0;
++  if (header)
++    {
++      int xx = rn_w;
++      for (std::size_t j = 0; j < nc; j++)
++        {
++          std::string t = j < spec.col_names.size () ? to_latin1 (spec.col_names[j]) : "";
++          grid_icon (g, xx, -row_h, xx + cw[j], 0, 0x1700013Du, t, "R1");
++          xx += cw[j];
++        }
++      y0 = -row_h;
++    }
++  for (std::size_t i = 0; i < nr; i++)
++    {
++      int yy = y0 - row_h * static_cast<int> (i);
++      if (rn_w)
++        grid_icon (g, 0, yy - row_h, rn_w, yy, 0x1700013Du,
++                   i < spec.row_names.size () ? to_latin1 (spec.row_names[i]) : "",
++                   "R1");
++      int xx = rn_w;
++      for (std::size_t j = 0; j < nc; j++)
++        {
++          std::string txt = j < spec.cells[i].size () ? spec.cells[i][j] : "";
++          unsigned f = spec.editable ? 0x0700F135u : 0x0700A135u;
++          if (spec.right_align)
++            f |= 0x200;
++          int ic = grid_icon (g, xx, yy - row_h, xx + cw[j], yy, f,
++                              to_latin1 (txt),
++                              spec.editable ? "Kta;Pptr_write" : "",
++                              spec.editable ? 256 : 0);
++          g.cells.push_back ({ ic, static_cast<int> (i), static_cast<int> (j),
++                               txt, spec.editable });
++          xx += cw[j];
++        }
++    }
++  s_grids[g.handle] = gp;
++  int hh = g.handle;
++  add_window (hh, [hh] (int reason, int *block)
++              { return grid_event (hh, reason, block); });
++  if (reopen)
++    {
++      st[0] = hh;
++      st[7] = -1;
++      _swix (Wimp_OpenWindow, _INR (1, 2), st, 0);
++    }
++  else
++    {
++      int ob[8] = { hh, def[0], def[1], def[2], def[3], 0, 0, -1 };
++      _swix (Wimp_OpenWindow, _INR (1, 2), ob, 0);
++    }
++  return hh;
++}
++
++void
++close_grid (int handle)
++{
++  auto it = s_grids.find (handle);
++  if (it == s_grids.end ())
++    return;
++  remove_window (handle);
++  int b[1] = { handle };
++  _swix (Wimp_DeleteWindow, _IN (1), b);
++  delete it->second;
++  s_grids.erase (it);
++}
++
+ // ---- Dialog boxes ----
+ 
+ static std::string
+@@ -3526,6 +3809,10 @@ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+ void show_console () { }
+ void keep_caret_in (int, bool) { }
++void show_text_window_line (int, int) { }
++int show_grid (int, const grid_spec&, int, int, int, int, const grid_edit_handler&,
++               const grid_open_handler&, const std::function<void ()>&) { return 0; }
++void close_grid (int) { }
+ dialog_result run_dialog (const dialog_spec&) { return dialog_result (); }
+ bool show_dialog (const dialog_spec&, const std::function<void (int)>&) { return false; }
+ void set_command_line (const std::string&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 2a652ef..9ddc7a4 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -108,6 +108,8 @@ extern OCTAVE_API void set_text_window_title (int handle, const std::string& t);
+ // Scroll an open text window so its last line shows.
+ extern OCTAVE_API void scroll_text_window_to_end (int handle);
+ extern OCTAVE_API bool text_window_is_open (int handle);
++// Scroll an open text window so LINE (from 0) shows.
++extern OCTAVE_API void show_text_window_line (int handle, int line);
+ // Highlight one line (-1: none).  A line whose first byte is 1 is drawn as
+ // a heading (dark blue), 2 as a dim (grey) line.
+ extern OCTAVE_API void set_text_window_selected (int handle, int line);
+@@ -269,6 +271,30 @@ extern OCTAVE_API dialog_result run_dialog (const dialog_spec& spec);
+ extern OCTAVE_API bool show_dialog (const dialog_spec& spec,
+                                     const std::function<void (int)>& done);
+ 
++// Grids: a table of cells in a window (the variable editor).  Editable
++// cells are writable: EDIT gets the row, column (from 0) and the text
++// typed (on Return, or when the caret leaves).  OPEN gets a double-click
++// on a cell that isn't editable.  CLOSED: the window was closed.
++struct grid_spec
++{
++  std::string title;
++  std::vector<std::string> col_names;          // none: no header row
++  std::vector<std::string> row_names;
++  std::vector<std::vector<std::string>> cells;
++  bool editable = false;
++  bool right_align = false;                    // numbers
++};
++typedef std::function<void (int r, int c, const std::string& text)> grid_edit_handler;
++typedef std::function<void (int r, int c)> grid_open_handler;
++// Show (HANDLE 0: a new window at X, Y, at most W by H; else that grid
++// again, where it is).  Returns the window's handle.
++extern OCTAVE_API int show_grid (int handle, const grid_spec& spec,
++                                 int x, int y, int w, int h,
++                                 const grid_edit_handler& edit,
++                                 const grid_open_handler& open,
++                                 const std::function<void ()>& closed);
++extern OCTAVE_API void close_grid (int handle);
++
+ // The screen's size in OS units.
+ extern OCTAVE_API void screen_size (int& w, int& h);
+ 
+-- 
+2.43.0
+

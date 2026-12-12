@@ -1,0 +1,150 @@
+From 26e5cdb2ffc51885a435104c8f828353cdda61ef Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:32:54 +0200
+Subject: [PATCH 46/52] RISC OS: a figure window is never narrower than its
+ toolbar
+
+A small figure (waitbar-sized) cut off the toolbar's right-hand buttons.
+The window's minimum width is now the bar's width (riscos_wimp::
+toolbar_width), a narrower figure opens that wide and takes the new size
+as after a resize, and it is drawn again at that size.
+
+---
+ libinterp/corefcn/riscos-toolkit.cc | 34 ++++++++++++++++++++++++++---
+ liboctave/util/riscos-wimp.cc       | 18 ++++++++++++++-
+ liboctave/util/riscos-wimp.h        |  3 +++
+ 3 files changed, 51 insertions(+), 4 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index fcacd37..68c81a8 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -591,8 +591,8 @@ figure_tool (double h, int i, const std::string& w)
+     }
+ }
+ 
+-static int
+-make_figure_toolbar (double h, int win)
++static std::vector<riscos_wimp::tool_item>
++figure_tool_items ()
+ {
+   std::vector<riscos_wimp::tool_item> t (6);
+   t[FB_ROTATE].label = "Rotate";
+@@ -606,6 +606,13 @@ make_figure_toolbar (double h, int win)
+   t[FB_GRID].label = "Grid";
+   t[FB_SAVE].label = "Save PNG";
+   t[FB_SAVE].gap_before = true;
++  return t;
++}
++
++static int
++make_figure_toolbar (double h, int win)
++{
++  std::vector<riscos_wimp::tool_item> t = figure_tool_items ();
+   int bar = riscos_wimp::create_toolbar (win, t,
+                                          [h] (int i, const std::string& w)
+                                          { figure_tool (h, i, w); });
+@@ -956,6 +963,26 @@ create_window (double h, const figure::properties& fp)
+   int area[4];
+   visible_area (fp, area, want_bar ? k_fig_bar : 0);
+ 
++  // A window with the toolbar is never narrower than the bar, or its
++  // right-hand buttons are cut off (a small figure, such as a waitbar's).
++  int min_w = 128;
++  if (want_bar)
++    {
++      min_w = riscos_wimp::toolbar_width (figure_tool_items ());
++      if (area[2] - area[0] < min_w)
++        {
++          area[2] = area[0] + min_w;
++          // The figure takes the wider window, as after a resize.
++          int xo = riscos_wimp::x_os_per_pixel ();
++          int yo = riscos_wimp::y_os_per_pixel ();
++          fw.new_w = (area[2] - area[0]) / xo;
++          fw.new_h = (area[3] - area[1] - k_fig_bar) / yo;
++          fw.new_x = area[0] / xo + 1;
++          fw.new_y = area[1] / yo + 1;
++          fw.resized = true;
++        }
++    }
++
+   int def[22];
+   std::memset (def, 0, sizeof (def));
+   def[0] = area[0]; def[1] = area[1]; def[2] = area[2]; def[3] = area[3];
+@@ -970,7 +997,7 @@ create_window (double h, const figure::properties& fp)
+   def[14] = 0x0000013D;                     // title: indirected text
+   def[15] = 10 << 12;                       // click, drag, double-click
+   def[16] = 1;
+-  def[17] = (64 << 16) | 128;
++  def[17] = (64 << 16) | (min_w & 0xFFFF);   // minimum height, width
+   def[18] = reinterpret_cast<int> (fw.title);
+   def[19] = -1;
+   def[20] = sizeof (fw.title);
+@@ -1122,6 +1149,7 @@ idle_work ()
+       if (fw.resized)
+         {
+           fw.resized = false;
++          fw.dirty = true;                     // draw at the new size
+           graphics_object fig = gh_mgr.get_object (graphics_handle (kv.first));
+           if (fig && fig.get ("units").string_value () == "pixels")
+             {
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 8d8e7ae..d4653df 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -2112,7 +2112,7 @@ create_toolbar (int parent, const std::vector<tool_item>& items,
+   tb->items = items;
+   tb->handler = h;
+ 
+-  // Lay the buttons out left to right.
++  // Lay the buttons out left to right (toolbar_width adds up the same).
+   int x = 8, bh = 44, y1 = -4, y0 = y1 - bh;
+   std::vector<int> x0s, x1s;
+   for (auto& it : items)
+@@ -2208,6 +2208,21 @@ create_toolbar (int parent, const std::vector<tool_item>& items,
+   return tb->height;
+ }
+ 
++int
++toolbar_width (const std::vector<tool_item>& items)
++{
++  int x = 8;
++  for (auto& it : items)
++    {
++      if (it.gap_before)
++        x += 24;
++      int w = it.field ? it.field_chars * 16 + 24
++                       : static_cast<int> (it.label.size ()) * 16 + 32;
++      x += w + 8;
++    }
++  return x + 8;
++}
++
+ void
+ open_toolbar (int parent)
+ {
+@@ -3468,6 +3483,7 @@ void set_text_window_selected (int, int) { }
+ void set_text_window_menu_title (int, const std::string&) { }
+ void set_text_window_drop (int, const std::function<void (const std::string&)>&) { }
+ void destroy_toolbar (int) { }
++int toolbar_width (const std::vector<tool_item>&) { return 0; }
+ void toolbar_select (int, int, bool) { }
+ void toolbar_set_text (int, int, const std::string&) { }
+ int console_handle () { return 0; }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index fd51f40..76f82a1 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -163,6 +163,9 @@ typedef std::function<void (int index, const std::string& text)> tool_handler;
+ extern OCTAVE_API int create_toolbar (int parent,
+                                       const std::vector<tool_item>& items,
+                                       const tool_handler& h);
++// The width in OS units a bar of these items needs (to stop its window
++// being made narrower).
++extern OCTAVE_API int toolbar_width (const std::vector<tool_item>& items);
+ // Open (or re-open) the bar on its parent: call when the parent opens.
+ extern OCTAVE_API void open_toolbar (int parent);
+ // Before deleting the parent window.
+-- 
+2.43.0
+

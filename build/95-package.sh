@@ -2,7 +2,7 @@
 # 95-package.sh: assemble !Octave and zip it with RISC OS filetypes.
 set -e
 . "$(dirname "$0")/env.sh"
-V=${1:-11.3.0-riscos1}
+V=${1:-11.3.0-riscos2}
 P=$W/out/package; A=$P/'!Octave'
 rm -rf $P; mkdir -p $A/lib
 cp -r $REPO/app/'!Octave'/. $A/

@@ -1,0 +1,1093 @@
+From b6b6252d5f43f096b92fc0867f42cacf0e4f7fd0 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:41:14 +0200
+Subject: [PATCH 48/52] RISC OS: figure mouse and key callbacks, uimenu,
+ uicontextmenu, uitable, uitoolbar
+
+- Mouse: with no zoom, pan or rotate mode, a click sets the figure's and
+  each axes' currentpoint, selectiontype (normal, alt for Adjust, open)
+  and currentobject, and posts WindowButtonDownFcn and ButtonDownFcn with
+  the button number, as Qt; while the button is held, WindowButtonMotionFcn
+  and on release WindowButtonUpFcn.  ginput works.
+- Keys: a figure with KeyPressFcn or WindowKeyPressFcn takes the caret
+  when clicked; keys give Octave's event data (Key, Character, Modifier).
+  The console no longer takes the caret back from figures and controls
+  (riscos_wimp::keep_caret_in), but a click in the console always does.
+- uicontextmenu on the axes under the pointer, or the figure, replaces the
+  Menu-click menu; a figure's uimenus come first in its menu, the built-in
+  items under Figure.  Separators, ticks and shading as the properties say.
+- uitable: a grid with column names and row names; editable columns are
+  writable cells, Return (or leaving the table) sets data and runs
+  CellEditCallback with its event data; clicks run CellSelectionCallback.
+- uipushtool and uitoggletool go on the figure's bar after its own
+  buttons, labelled with their tooltip; ClickedCallback, OnCallback and
+  OffCallback.
+
+---
+ libinterp/corefcn/riscos-toolkit.cc | 767 +++++++++++++++++++++++++++-
+ liboctave/util/riscos-wimp.cc       |  30 +-
+ liboctave/util/riscos-wimp.h        |   4 +
+ 3 files changed, 786 insertions(+), 15 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index fb1d9e2..a9d04ad 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -564,9 +564,39 @@ save_png (double h, const std::string& w)
+     });
+ }
+ 
++// The figure's uipushtool and uitoggletool objects, after the built-in
++// buttons on its bar (by figure).
++static std::map<double, std::vector<double>> s_fig_tools;
++static std::string ui_latin1 (const std::string& s);
++
++static void
++user_tool (double h, double tool)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object go = gh_mgr.get_object (graphics_handle (tool));
++  if (! go || go.get ("enable").string_value () != "on")
++    return;
++  graphics_handle th (tool);
++  if (go.isa ("uitoggletool"))
++    {
++      bool on = go.get ("state").string_value () != "on";
++      gh_mgr.post_set (th, "state", octave_value (on ? "on" : "off"));
++      gh_mgr.post_callback (th, on ? "oncallback" : "offcallback");
++    }
++  gh_mgr.post_callback (th, "clickedcallback");
++  (void) h;
++}
++
+ static void
+ figure_tool (double h, int i, const std::string& w)
+ {
++  if (i >= 6)
++    {
++      auto it = s_fig_tools.find (h);
++      if (it != s_fig_tools.end () && i - 6 < static_cast<int> (it->second.size ()))
++        user_tool (h, it->second[i - 6]);
++      return;
++    }
+   std::string mode = mouse_mode (h);
+   graphics_object ax = current_axes (h);
+   double hax = ax ? ax.get_handle ().value () : 0;
+@@ -617,12 +647,383 @@ static int
+ make_figure_toolbar (double h, int win)
+ {
+   std::vector<riscos_wimp::tool_item> t = figure_tool_items ();
++  // The figure's own tools (uitoolbar's uipushtool and uitoggletool),
++  // labelled by their tooltip (or tag).
++  std::vector<double>& tools = s_fig_tools[h];
++  tools.clear ();
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  if (graphics_object fig = gh_mgr.get_object (graphics_handle (h)))
++    {
++      Matrix bars = fig.get_properties ().get_children ();
++      for (octave_idx_type b = bars.numel () - 1; b >= 0; b--)
++        {
++          graphics_object bar = gh_mgr.get_object (graphics_handle (bars(b)));
++          if (! bar || ! bar.isa ("uitoolbar")
++              || bar.get ("visible").string_value () != "on")
++            continue;
++          Matrix kids = bar.get_properties ().get_children ();
++          bool first = true;
++          for (octave_idx_type k = kids.numel () - 1; k >= 0; k--)
++            {
++              graphics_object tl = gh_mgr.get_object (graphics_handle (kids(k)));
++              if (! tl || ! (tl.isa ("uipushtool") || tl.isa ("uitoggletool"))
++                  || tl.get ("visible").string_value () != "on")
++                continue;
++              riscos_wimp::tool_item ti;
++              ti.label = ui_latin1 (tl.get ("tooltipstring").string_value ());
++              if (ti.label.empty ())
++                ti.label = ui_latin1 (tl.get ("tag").string_value ());
++              if (ti.label.empty ())
++                ti.label = "Tool " + std::to_string (tools.size () + 1);
++              if (ti.label.size () > 20)
++                ti.label = ti.label.substr (0, 20);
++              ti.toggle = tl.isa ("uitoggletool");
++              ti.gap_before = first
++                              || tl.get ("separator").string_value () == "on";
++              first = false;
++              t.push_back (ti);
++              tools.push_back (kids(k));
++            }
++        }
++    }
+   int bar = riscos_wimp::create_toolbar (win, t,
+                                          [h] (int i, const std::string& w)
+                                          { figure_tool (h, i, w); });
+   return bar;
+ }
+ 
++// ---------------------------------------------------------------------
++// Figure callbacks (WindowButtonDownFcn, ButtonDownFcn, ...), uimenu and
++// uicontextmenu.  Callbacks are posted as graphics events, as Qt's
++// toolkit does, so they run in pause, drawnow, waitfor or at the prompt.
++
++static bool
++has_fcn (const graphics_object& go, const char *name)
++{
++  if (! go)
++    return false;
++  octave_value v = go.get (name);
++  return v.is_defined () && ! v.isempty ();
++}
++
++// Set the figure's and each axes' currentpoint for figure pixels PX, PY
++// (from the top left), as Qt does.
++static void
++post_current_point (double h, double px, double py)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig)
++    return;
++  figure::properties& fp = dynamic_cast<figure::properties&> (fig.get_properties ());
++  Matrix bb = fp.get_boundingbox (true);
++  Matrix fcp (1, 2);
++  fcp(0) = px;
++  fcp(1) = bb(3) - py;
++  gh_mgr.post_set (graphics_handle (h), "currentpoint", octave_value (fcp), false);
++  Matrix kids = fp.get_children ();
++  for (octave_idx_type i = 0; i < kids.numel (); i++)
++    {
++      graphics_object ax = gh_mgr.get_object (graphics_handle (kids(i)));
++      if (! ax || ! ax.isa ("axes"))
++        continue;
++      axes::properties& ap = dynamic_cast<axes::properties&> (ax.get_properties ());
++      try
++        {
++          Matrix zl = ap.get_transform_zlim ();
++          graphics_xform xf = ap.get_transform ();
++          ColumnVector p1 = xf.untransform (px, py, zl(0));
++          ColumnVector p2 = xf.untransform (px, py, zl(1));
++          Matrix cp (2, 3, 0.0);
++          cp(0, 0) = p1(0); cp(0, 1) = p1(1); cp(0, 2) = p1(2);
++          cp(1, 0) = p2(0); cp(1, 1) = p2(1); cp(1, 2) = p2(2);
++          gh_mgr.post_set (graphics_handle (kids(i)), "currentpoint",
++                           octave_value (cp), false);
++        }
++      catch (const execution_exception&)
++        { }
++    }
++}
++
++// The axes exactly under the pointer (no fallback), or nothing.
++static graphics_object
++axes_hit (double h, double px, double py)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig)
++    return graphics_object ();
++  Matrix kids = fig.get_properties ().get_children ();
++  for (octave_idx_type i = 0; i < kids.numel (); i++)
++    {
++      graphics_object go = gh_mgr.get_object (graphics_handle (kids(i)));
++      if (! go || ! go.isa ("axes") || go.get ("visible").string_value () != "on")
++        continue;
++      axes::properties& ap = dynamic_cast<axes::properties&> (go.get_properties ());
++      Matrix bb = ap.get_boundingbox (true);
++      if (px >= bb(0) && px < bb(0) + bb(2) && py >= bb(1) && py < bb(1) + bb(3))
++        return go;
++    }
++  return graphics_object ();
++}
++
++// Figure pixels for screen point SX, SY.
++static bool to_pixels (const fig_window& fw, int sx, int sy, double& px, double& py);
++
++// A click on the canvas: the figure's callbacks, if it has any.  True if
++// the click went to them (no rotate or pan then).
++static bool
++figure_mouse_callbacks (double h, fig_window& fw, int sx, int sy, int b)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig)
++    return false;
++  double px, py;
++  if (! to_pixels (fw, sx, sy, px, py))
++    return false;
++  graphics_object ax = axes_hit (h, px, py);
++  graphics_object obj = ax ? ax : fig;
++  bool any = has_fcn (fig, "windowbuttondownfcn") || has_fcn (obj, "buttondownfcn")
++             || has_fcn (fig, "windowbuttonupfcn")
++             || has_fcn (fig, "windowbuttonmotionfcn");
++  // Key callbacks: the figure takes the caret (invisible) on a click.
++  if (has_fcn (fig, "keypressfcn") || has_fcn (fig, "windowkeypressfcn"))
++    _swix (Wimp_SetCaretPosition, _INR (0, 5), fw.handle, -1, 0, 0,
++           (1 << 25) | 40, 0);
++  if (! any)
++    return false;
++  if (b & 0x50)
++    return true;                               // the drag after our click
++  std::string mode = fig.get ("__mouse_mode__").string_value ();
++  if (mode != "none")
++    return false;
++
++  bool adjust = (b & 0x101) != 0;
++  bool dbl = (b & 5) != 0;
++  double button = adjust ? 3 : 1;
++  post_current_point (h, px, py);
++  graphics_handle fh (h);
++  gh_mgr.post_set (fh, "selectiontype",
++                   octave_value (dbl ? "open" : adjust ? "alt" : "normal"), false);
++  gh_mgr.post_set (fh, "currentobject", octave_value (obj.get_handle ().value ()),
++                   false);
++  if (ax)
++    gh_mgr.post_set (fh, "currentaxes", octave_value (ax.get_handle ().value ()),
++                     false);
++  if (has_fcn (fig, "windowbuttondownfcn"))
++    gh_mgr.post_callback (fh, "windowbuttondownfcn", octave_value (button));
++  if (has_fcn (obj, "buttondownfcn"))
++    gh_mgr.post_callback (obj.get_handle (), "buttondownfcn",
++                          octave_value (button));
++
++  // While the button is held: motion and release.
++  if (! dbl && (has_fcn (fig, "windowbuttonupfcn")
++                || has_fcn (fig, "windowbuttonmotionfcn")))
++    riscos_wimp::track_drag ([h] (int x, int y)
++      {
++        auto it = s_figs.find (h);
++        double qx, qy;
++        gh_manager& gm = __get_gh_manager__ ();
++        graphics_object f = gm.get_object (graphics_handle (h));
++        if (it == s_figs.end () || ! f || ! to_pixels (it->second, x, y, qx, qy))
++          return;
++        if (has_fcn (f, "windowbuttonmotionfcn"))
++          {
++            post_current_point (h, qx, qy);
++            gm.post_callback (graphics_handle (h), "windowbuttonmotionfcn");
++          }
++      },
++      [h] (int x, int y)
++      {
++        auto it = s_figs.find (h);
++        double qx, qy;
++        gh_manager& gm = __get_gh_manager__ ();
++        graphics_object f = gm.get_object (graphics_handle (h));
++        if (it == s_figs.end () || ! f || ! to_pixels (it->second, x, y, qx, qy))
++          return;
++        if (has_fcn (f, "windowbuttonupfcn"))
++          {
++            post_current_point (h, qx, qy);
++            gm.post_callback (graphics_handle (h), "windowbuttonupfcn");
++          }
++      });
++  return true;
++}
++
++// A key in a figure window: KeyPressFcn with Octave's event data.
++static bool
++figure_key (double h, int key)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig || ! (has_fcn (fig, "keypressfcn") || has_fcn (fig, "windowkeypressfcn")))
++    return false;
++  std::string name, ch;
++  Cell mods (1, 0);
++  int k = key;
++  if (k >= 0x180 && k < 0x200)
++    {
++      if (k & 0x10)
++        mods = Cell (octave_value ("shift"));
++      if (k & 0x20)
++        mods = Cell (octave_value ("control"));
++      int base = k & ~0x30;
++      switch (base)
++        {
++        case 0x18C: name = "leftarrow"; break;
++        case 0x18D: name = "rightarrow"; break;
++        case 0x18E: name = "downarrow"; break;
++        case 0x18F: name = "uparrow"; break;
++        case 0x18B: name = "end"; break;
++        default:
++          if (base >= 0x181 && base <= 0x189)
++            name = "f" + std::to_string (base - 0x180);
++          else if (base >= 0x1CA && base <= 0x1CC)
++            name = "f" + std::to_string (base - 0x1CA + 10);
++          else
++            return false;
++        }
++    }
++  else
++    switch (k)
++      {
++      case 13: name = "return"; ch = "\r"; break;
++      case 27: name = "escape"; ch = "\x1b"; break;
++      case 8: name = "backspace"; ch = "\b"; break;
++      case 0x7F: name = "delete"; ch = "\x7f"; break;
++      case 9: name = "tab"; ch = "\t"; break;
++      case 32: name = "space"; ch = " "; break;
++      case 0x1E: name = "home"; break;
++      default:
++        if (k > 32 && k < 127)
++          {
++            ch = std::string (1, static_cast<char> (k));
++            name = std::string (1, static_cast<char> (std::tolower (k)));
++            if (std::isupper (k))
++              mods = Cell (octave_value ("shift"));
++          }
++        else if (k >= 1 && k <= 26)
++          {
++            name = std::string (1, static_cast<char> ('a' + k - 1));
++            ch = std::string (1, static_cast<char> (k));
++            mods = Cell (octave_value ("control"));
++          }
++        else
++          return false;
++      }
++  octave_scalar_map ev;
++  ev.assign ("Character", ch);
++  ev.assign ("Key", name);
++  ev.assign ("Modifier", mods);
++  ev.assign ("Source", h);
++  ev.assign ("EventName", "KeyPress");
++  graphics_handle fh (h);
++  gh_mgr.post_set (fh, "currentcharacter", octave_value (ch), false);
++  if (has_fcn (fig, "windowkeypressfcn"))
++    gh_mgr.post_callback (fh, "windowkeypressfcn", octave_value (ev));
++  if (has_fcn (fig, "keypressfcn"))
++    gh_mgr.post_callback (fh, "keypressfcn", octave_value (ev));
++  return true;
++}
++
++// uimenu children of GO as menu items (in the order made), with their
++// handles alongside.
++struct menu_node
++{
++  double h = 0;
++  std::vector<menu_node> kids;
++};
++
++static void
++uimenu_tree (const graphics_object& go, std::vector<riscos_wimp::menu_item>& items,
++             std::vector<menu_node>& nodes)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  Matrix kids = go.get_properties ().get_children ();
++  for (octave_idx_type i = kids.numel () - 1; i >= 0; i--)
++    {
++      graphics_object m = gh_mgr.get_object (graphics_handle (kids(i)));
++      if (! m || ! m.isa ("uimenu") || m.get ("visible").string_value () != "on")
++        continue;
++      riscos_wimp::menu_item it;
++      std::string t = m.get ("text").string_value ();
++      std::string vis;
++      for (char c : t)
++        if (c != '&')
++          vis += c;
++      it.text = vis;
++      it.shaded = m.get ("enable").string_value () != "on";
++      it.ticked = m.get ("checked").string_value () == "on";
++      if (m.get ("separator").string_value () == "on" && ! items.empty ())
++        items.back ().separator_after = true;
++      menu_node n;
++      n.h = kids(i);
++      uimenu_tree (m, it.sub, n.kids);
++      items.push_back (it);
++      nodes.push_back (n);
++    }
++}
++
++static void
++uimenu_chosen (const std::vector<menu_node>& nodes, const std::vector<int>& p,
++               std::size_t from)
++{
++  const std::vector<menu_node> *level = &nodes;
++  double h = 0;
++  for (std::size_t k = from; k < p.size (); k++)
++    {
++      if (p[k] < 0 || p[k] >= static_cast<int> (level->size ()))
++        return;
++      h = (*level)[p[k]].h;
++      level = &(*level)[p[k]].kids;
++    }
++  if (h == 0)
++    return;
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  gh_mgr.post_callback (graphics_handle (h), "menuselectedfcn");
++}
++
++// Open a uicontextmenu, if the object under the pointer (axes, else the
++// figure) has one.
++static bool
++context_menu (double h, fig_window& fw, int sx, int sy)
++{
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  graphics_object fig = gh_mgr.get_object (graphics_handle (h));
++  if (! fig)
++    return false;
++  double px, py;
++  graphics_object obj = fig;
++  if (to_pixels (fw, sx, sy, px, py))
++    if (graphics_object ax = axes_hit (h, px, py))
++      obj = ax;
++  octave_value cm = obj.get ("uicontextmenu");
++  if ((! cm.is_defined () || cm.isempty ()) && obj != fig)
++    {
++      obj = fig;
++      cm = fig.get ("uicontextmenu");
++    }
++  if (! cm.is_defined () || cm.isempty ())
++    return false;
++  graphics_object menu = gh_mgr.get_object (graphics_handle (cm.double_value ()));
++  if (! menu || ! menu.isa ("uicontextmenu"))
++    return false;
++  if (to_pixels (fw, sx, sy, px, py))
++    post_current_point (h, px, py);
++  if (has_fcn (menu, "callback"))
++    gh_mgr.post_callback (menu.get_handle (), "callback");
++  auto items = std::make_shared<std::vector<riscos_wimp::menu_item>> ();
++  auto nodes = std::make_shared<std::vector<menu_node>> ();
++  uimenu_tree (menu, *items, *nodes);
++  if (items->empty ())
++    return true;
++  riscos_wimp::open_menu ("Menu", *items, sx - 64, sy,
++                          [nodes] (const std::vector<int>& p, const std::string&)
++                          { uimenu_chosen (*nodes, p, 0); });
++  return true;
++}
++
+ static void
+ figure_menu (double h, int sx, int sy)
+ {
+@@ -716,7 +1117,7 @@ figure_menu (double h, int sx, int sy)
+   };
+ 
+   double hax = ax ? ax.get_handle ().value () : 0;
+-  riscos_wimp::open_menu ("Figure", items, sx - 64, sy,
++  riscos_wimp::menu_handler builtin =
+     [h, hax, mode, grid, axes_on, legend_on] (const std::vector<int>& p,
+                                               const std::string& w)
+     {
+@@ -777,6 +1178,37 @@ figure_menu (double h, int sx, int sy)
+           s_close_queue.push_back (h);
+           break;
+         }
++    };
++
++  // The figure's own menus (uimenu) first, then these under "Figure".
++  auto uitems = std::make_shared<std::vector<menu_item>> ();
++  auto nodes = std::make_shared<std::vector<menu_node>> ();
++  if (fig)
++    uimenu_tree (fig, *uitems, *nodes);
++  if (uitems->empty ())
++    {
++      riscos_wimp::open_menu ("Figure", items, sx - 64, sy, builtin);
++      return;
++    }
++  std::size_t n = uitems->size ();
++  uitems->back ().separator_after = true;
++  menu_item fm;
++  fm.text = "Figure";
++  fm.sub = items;
++  uitems->push_back (fm);
++  std::string title = fig.get ("name").string_value ();
++  if (title.empty ())
++    title = "Figure " + std::to_string (static_cast<int> (h));
++  riscos_wimp::open_menu (title, *uitems, sx - 64, sy,
++                          [nodes, n, builtin] (const std::vector<int>& p,
++                                               const std::string& w)
++    {
++      if (p.empty ())
++        return;
++      if (static_cast<std::size_t> (p[0]) < n)
++        uimenu_chosen (*nodes, p, 0);
++      else if (p.size () > 1)
++        builtin (std::vector<int> (p.begin () + 1, p.end ()), w);
+     });
+ }
+ 
+@@ -786,9 +1218,13 @@ mouse_click (double h, fig_window& fw, int *block)
+   int sx = block[0], sy = block[1], b = block[2];
+   if (b & 2)
+     {
+-      figure_menu (h, sx, sy);
++      if (! context_menu (h, fw, sx, sy))
++        figure_menu (h, sx, sy);
+       return;
+     }
++  // The figure's own callbacks (posted: they run when Octave can).
++  if (figure_mouse_callbacks (h, fw, sx, sy, b))
++    return;
+   // Only while Octave waits at the prompt: never in a computation.
+   if (! riscos_wimp::reading ())
+     return;
+@@ -934,6 +1370,9 @@ window_event (double h, int reason, int *block)
+       mouse_click (h, fw, block);
+       return true;
+ 
++    case 8:                                    // Key_Pressed
++      return figure_key (h, block[6]);
++
+     case 10:                                   // Scroll_Request: the wheel
+       if (riscos_wimp::reading () && block[9] != 0)
+         {
+@@ -1013,6 +1452,7 @@ create_window (double h, const figure::properties& fp)
+       return;
+     }
+ 
++  riscos_wimp::keep_caret_in (fw.handle, true);
+   fw.surface = riscos_egl::instance ().window_surface (fw.handle);
+   fw.bar = want_bar ? make_figure_toolbar (h, fw.handle) : 0;
+ 
+@@ -1049,6 +1489,8 @@ struct ui_ctl
+   unsigned bg = 0xFFFFFF00u;         // background, 0xBBGGRR00
+   std::vector<int> all_icons;        // plotted again over the background
+   std::vector<int> masked;           // their box is cleared first (a title)
++  struct cell_icon { int icon; int r, c; std::string text; bool edit; bool num; };
++  std::vector<cell_icon> cells;      // uitable
+ };
+ 
+ static std::map<double, ui_ctl *> s_ctls;
+@@ -1349,6 +1791,87 @@ ui_commit_edits (double fig, double except)
+       ui_commit_edit (*kv.second);
+ }
+ 
++// A uitable cell typed in: the new value into "data", then
++// CellEditCallback with Octave's event data.
++static void
++ui_commit_cells (ui_ctl& c)
++{
++  for (auto& ci : c.cells)
++    {
++      if (! ci.edit)
++        continue;
++      int ib[10];
++      ib[0] = c.win; ib[1] = ci.icon;
++      if (_swix (Wimp_GetIconState, _IN (1), ib))
++        continue;
++      std::string now = ui_utf8 (reinterpret_cast<char *> (ib[7]));
++      if (now == ci.text)
++        continue;
++      std::string was = ci.text;
++      ci.text = now;
++      double h = c.h;
++      int r = ci.r, col = ci.c;
++      bool num = ci.num;
++      ui_post_fn ([h, r, col, now, was, num] ()
++        {
++          gh_manager& gh_mgr = __get_gh_manager__ ();
++          graphics_object go = gh_mgr.get_object (graphics_handle (h));
++          if (! go)
++            return;
++          octave_value data = go.get ("data");
++          octave_value newv, oldv;
++          std::string err;
++          if (num)
++            {
++              char *end = nullptr;
++              double d = std::strtod (now.c_str (), &end);
++              if (now.empty () || (end && *end))
++                {
++                  d = octave::numeric_limits<double>::NaN ();
++                  err = "not a number";
++                }
++              newv = d;
++            }
++          else
++            newv = now;
++          if (data.iscell ())
++            {
++              Cell cl = data.cell_value ();
++              if (r < cl.rows () && col < cl.columns ())
++                {
++                  oldv = cl(r, col);
++                  cl(r, col) = newv;
++                  data = cl;
++                }
++            }
++          else
++            {
++              Matrix m = data.matrix_value ();
++              if (r < m.rows () && col < m.columns ())
++                {
++                  oldv = m(r, col);
++                  m(r, col) = newv.double_value ();
++                  data = m;
++                }
++            }
++          go.set ("data", data);
++          octave_scalar_map ev;
++          Matrix idx (1, 2);
++          idx(0) = r + 1; idx(1) = col + 1;
++          ev.assign ("Indices", idx);
++          ev.assign ("PreviousData", oldv);
++          ev.assign ("EditData", now);
++          ev.assign ("NewData", newv);
++          ev.assign ("Error", err);
++          ev.assign ("Source", h);
++          ev.assign ("EventName", "CellEdit");
++          gh_mgr.execute_callback (graphics_handle (h),
++                                   std::string ("celleditcallback"),
++                                   octave_value (ev));
++        });
++    }
++}
++
+ static void
+ ui_click (ui_ctl& c, int *blk)
+ {
+@@ -1357,6 +1880,25 @@ ui_click (ui_ctl& c, int *blk)
+     return;
+   ui_commit_edits (c.fig, c.h);
+   const std::string& s = c.style;
++  if (c.type == "uitable")
++    {
++      ui_commit_cells (c);
++      for (auto& ci : c.cells)
++        if (ci.icon == icon && ci.r >= 0)
++          {
++            gh_manager& gh_mgr = __get_gh_manager__ ();
++            octave_scalar_map ev;
++            Matrix idx (1, 2);
++            idx(0) = ci.r + 1; idx(1) = ci.c + 1;
++            ev.assign ("Indices", idx);
++            ev.assign ("Source", c.h);
++            ev.assign ("EventName", "CellSelection");
++            gh_mgr.post_callback (graphics_handle (c.h), "cellselectioncallback",
++                                  octave_value (ev));
++            break;
++          }
++      return;
++    }
+   if (c.type != "uicontrol")
+     return;
+   if (s == "pushbutton")
+@@ -1504,6 +2046,11 @@ ui_event (int win, int reason, int *blk)
+       ui_click (c, blk);
+       return true;
+     case 8:
++      if (blk[6] == 13 && c.type == "uitable")
++        {
++          ui_commit_cells (c);
++          return true;
++        }
+       if (blk[6] == 13 && c.style == "edit" && c.main_icon >= 0)
+         {
+           // Return: Octave gets the text, and the callback runs, even if
+@@ -1516,6 +2063,8 @@ ui_event (int win, int reason, int *blk)
+       return false;
+     case 11:                                   // Lose_Caret
+       ui_commit_edit (c);
++      if (c.type == "uitable")
++        ui_commit_cells (c);
+       return true;
+     default:
+       return false;
+@@ -1538,6 +2087,7 @@ ui_delete_window (ui_ctl& c)
+   if (! c.win)
+     return;
+   riscos_wimp::remove_window (c.win);
++  riscos_wimp::keep_caret_in (c.win, false);
+   s_ctl_win.erase (c.win);
+   int blk[1] = { c.win };
+   _swix (Wimp_DeleteWindow, _IN (1), blk);
+@@ -1546,6 +2096,7 @@ ui_delete_window (ui_ctl& c)
+   c.items.clear ();
+   c.all_icons.clear ();
+   c.masked.clear ();
++  c.cells.clear ();
+   c.main_icon = c.thumb = c.menu_icon = -1;
+ }
+ 
+@@ -1611,6 +2162,7 @@ ui_build (const graphics_object& go)
+ 
+   c.fig = figure_of (go);
+   c.type = go.isa ("uicontrol") ? "uicontrol"
++           : go.isa ("uitable") ? "uitable"
+            : go.isa ("uibuttongroup") ? "uibuttongroup" : "uipanel";
+   c.parent = go.get_parent ().value ();
+   c.depth = 0;
+@@ -1618,7 +2170,7 @@ ui_build (const graphics_object& go)
+   for (graphics_object p = gh_mgr.get_object (go.get_parent ());
+        p && ! p.isa ("figure"); p = gh_mgr.get_object (p.get_parent ()))
+     c.depth++;
+-  if (c.type == "uicontrol")
++  if (c.type == "uicontrol" || c.type == "uitable")
+     c.depth += 100;                            // controls above panels
+   c.visible = go.get ("visible").string_value () == "on";
+ 
+@@ -1682,6 +2234,11 @@ ui_build (const graphics_object& go)
+             c.on[i] = true;
+         }
+     }
++  else if (c.type == "uitable")
++    {
++      c.style = "";
++      c.enabled = go.get ("enable").string_value () == "on";
++    }
+   else
+     {
+       c.style = "";
+@@ -1715,21 +2272,119 @@ ui_build (const graphics_object& go)
+       c.bg = 0xFFFFFF00u;
+   }
+ 
++  // A table's cells: text, and the column widths and heights it needs.
++  std::vector<std::vector<std::string>> tcells;
++  std::vector<bool> tnum;
++  std::vector<std::string> colnames, rownames;
++  std::vector<bool> coledit;
++  std::vector<int> colw;
++  int rowname_w = 0, tw = 0, th = 0;
++  const int row_h = 44;
++  if (c.type == "uitable")
++    {
++      octave_value data = go.get ("data");
++      int nr = 0, nc = 0;
++      if (data.iscell ())
++        {
++          Cell cl = data.cell_value ();
++          nr = cl.rows (); nc = cl.columns ();
++          tcells.assign (nr, std::vector<std::string> (nc));
++          tnum.assign (nc, true);
++          for (int i = 0; i < nr; i++)
++            for (int j = 0; j < nc; j++)
++              {
++                octave_value v = cl(i, j);
++                if (v.is_string ())
++                  {
++                    tcells[i][j] = v.string_value ();
++                    tnum[j] = false;
++                  }
++                else if (v.islogical ())
++                  {
++                    tcells[i][j] = v.is_true () ? "true" : "false";
++                    tnum[j] = false;
++                  }
++                else if (v.isnumeric () && v.numel () == 1)
++                  {
++                    char b[40];
++                    std::snprintf (b, sizeof (b), "%.6g", v.double_value ());
++                    tcells[i][j] = b;
++                  }
++              }
++        }
++      else if (data.isnumeric () || data.islogical ())
++        {
++          Matrix m = data.matrix_value ();
++          nr = m.rows (); nc = m.columns ();
++          tcells.assign (nr, std::vector<std::string> (nc));
++          tnum.assign (nc, true);
++          for (int i = 0; i < nr; i++)
++            for (int j = 0; j < nc; j++)
++              {
++                char b[40];
++                std::snprintf (b, sizeof (b), "%.6g", m(i, j));
++                tcells[i][j] = b;
++              }
++        }
++      octave_value cn = go.get ("columnname");
++      if (cn.iscellstr ())
++        {
++          Array<std::string> a = cn.cellstr_value ();
++          for (octave_idx_type k = 0; k < a.numel (); k++)
++            colnames.push_back (a(k));
++        }
++      else
++        for (int j = 0; j < nc; j++)
++          colnames.push_back (std::to_string (j + 1));
++      octave_value rn = go.get ("rowname");
++      if (rn.iscellstr ())
++        {
++          Array<std::string> a = rn.cellstr_value ();
++          for (octave_idx_type k = 0; k < a.numel (); k++)
++            rownames.push_back (a(k));
++        }
++      else if (! rn.isempty ())
++        for (int i = 0; i < nr; i++)
++          rownames.push_back (std::to_string (i + 1));
++      octave_value ce = go.get ("columneditable");
++      Matrix cem = ce.isempty () ? Matrix () : ce.matrix_value ();
++      for (int j = 0; j < nc; j++)
++        coledit.push_back (cem.numel () == 1 ? cem(0) != 0
++                           : (j < cem.numel () && cem(j) != 0));
++      for (int j = 0; j < nc; j++)
++        {
++          int w = std::max (80, static_cast<int> (j < static_cast<int> (colnames.size ())
++                                                  ? colnames[j].size () : 1) * 16 + 24);
++          for (int i = 0; i < nr; i++)
++            w = std::max (w, static_cast<int> (tcells[i][j].size ()) * 16 + 24);
++          colw.push_back (std::min (w, 480));
++        }
++      for (auto& s : rownames)
++        rowname_w = std::max (rowname_w, static_cast<int> (s.size ()) * 16 + 24);
++      tw = rowname_w;
++      for (int w : colw)
++        tw += w;
++      th = row_h * (nr + 1);
++    }
++
+   // The window: no furniture; we draw its background.
+   bool white = (c.style == "listbox");
+   int list_h = 44 * static_cast<int> (c.strings.size ());
+   bool scroll = (c.style == "listbox" && list_h > c.hgt);
++  bool tscroll_v = (c.type == "uitable" && th > c.hgt);
++  bool tscroll_h = (c.type == "uitable" && tw > c.w);
+   int def[22];
+   std::memset (def, 0, sizeof (def));
+   def[0] = 0; def[1] = 0; def[2] = c.w; def[3] = c.hgt;
+   def[6] = -1;
+-  def[7] = static_cast<int> (0x80000000u | (scroll ? (1u << 28) : 0));
++  def[7] = static_cast<int> (0x80000000u | ((scroll || tscroll_v) ? (1u << 28) : 0)
++                             | (tscroll_h ? (1u << 30) : 0));
+   unsigned char *col = reinterpret_cast<unsigned char *> (&def[8]);
+   col[0] = 0xFF; col[1] = 2; col[2] = 7; col[3] = 0xFF;   // we draw it
+   (void) white;
+   col[4] = 3; col[5] = 1; col[6] = 12; col[7] = 0;
+-  def[10] = 0; def[11] = -std::max (c.hgt, scroll ? list_h : 0);
+-  def[12] = c.w; def[13] = 0;
++  def[10] = 0; def[11] = -std::max (std::max (c.hgt, scroll ? list_h : 0), th);
++  def[12] = std::max (c.w, tw); def[13] = 0;
+   def[15] = 10 << 12;                          // click, drag, double-click
+   def[16] = 1;
+   if (_swix (Wimp_CreateWindow, _IN (1) | _OUT (0), def, &c.win))
+@@ -1738,6 +2393,7 @@ ui_build (const graphics_object& go)
+       return;
+     }
+   s_ctl_win[c.win] = h;
++  riscos_wimp::keep_caret_in (c.win, true);
+   int win = c.win;
+   riscos_wimp::add_window (win, [win] (int reason, int *block)
+                            { return ui_event (win, reason, block); });
+@@ -1750,7 +2406,7 @@ ui_build (const graphics_object& go)
+   std::string text = ui_latin1 (label);
+   const std::string& s = c.style;
+   int W = c.w, H = c.hgt;
+-  if (c.type != "uicontrol")
++  if (c.type == "uipanel" || c.type == "uibuttongroup")
+     {
+       // A channel round it, the title on the line at the top.
+       int ty = text.empty () ? 0 : 40;          // the title above the channel
+@@ -1840,6 +2496,39 @@ ui_build (const graphics_object& go)
+     }
+   else if (s == "frame")
+     ui_icon (c, 2, -H + 2, W - 2, -2, 0x17000105u, "", "R4");
++  else if (c.type == "uitable")
++    {
++      unsigned sh2 = c.enabled ? 0 : (1u << 22);
++      // Header row: grey, slabbed; row names down the left.
++      int x = rowname_w;
++      for (std::size_t j = 0; j < colw.size (); j++)
++        {
++          std::string nm = j < colnames.size () ? ui_latin1 (colnames[j]) : "";
++          ui_icon (c, x, -row_h, x + colw[j], 0, 0x1700013Du, nm, "R1");
++          x += colw[j];
++        }
++      for (std::size_t i = 0; i < tcells.size (); i++)
++        {
++          int y = -row_h * static_cast<int> (i + 1);
++          if (rowname_w)
++            ui_icon (c, 0, y - row_h, rowname_w, y, 0x1700013Du,
++                     i < rownames.size () ? ui_latin1 (rownames[i]) : "", "R1");
++          x = rowname_w;
++          for (std::size_t j = 0; j < colw.size (); j++)
++            {
++              bool ed = j < coledit.size () && coledit[j] && c.enabled;
++              unsigned f = ed ? 0x0700F135u : 0x0700A135u;
++              if (tnum.size () > j && tnum[j])
++                f |= 0x200;                    // numbers to the right
++              std::string txt = ui_latin1 (tcells[i][j]);
++              int ic = ui_icon (c, x, y - row_h, x + colw[j], y, f | sh2, txt,
++                                ed ? "Kta;Pptr_write" : "", ed ? 256 : 0);
++              c.cells.push_back ({ ic, static_cast<int> (i), static_cast<int> (j),
++                                   tcells[i][j], ed, tnum.size () > j && tnum[j] });
++              x += colw[j];
++            }
++        }
++    }
+ 
+   ui_place (c);
+ }
+@@ -1925,6 +2614,7 @@ destroy_window (double h)
+   if (fw.handle)
+     {
+       riscos_wimp::destroy_toolbar (fw.handle);
++      riscos_wimp::keep_caret_in (fw.handle, false);
+       riscos_wimp::remove_window (fw.handle);
+       int blk[1] = { fw.handle };
+       _swix (Wimp_DeleteWindow, _IN (1), blk);
+@@ -2069,6 +2759,42 @@ idle_work ()
+     }
+ }
+ 
++// The figure's bar again, with its tools as they are now.
++static void
++refresh_figure_tools (double h)
++{
++  auto it = s_figs.find (h);
++  if (it == s_figs.end () || ! it->second.handle || ! it->second.bar)
++    return;
++  fig_window& fw = it->second;
++  riscos_wimp::destroy_toolbar (fw.handle);
++  fw.bar = make_figure_toolbar (h, fw.handle);
++  riscos_wimp::open_toolbar (fw.handle);
++  show_mode (h);
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  const std::vector<double>& tools = s_fig_tools[h];
++  for (std::size_t k = 0; k < tools.size (); k++)
++    {
++      graphics_object tl = gh_mgr.get_object (graphics_handle (tools[k]));
++      if (tl && tl.isa ("uitoggletool"))
++        riscos_wimp::toolbar_select (fw.handle, static_cast<int> (6 + k),
++                                     tl.get ("state").string_value () == "on");
++    }
++}
++
++static bool
++is_tool (const graphics_object& go)
++{
++  return go.isa ("uitoolbar") || go.isa ("uipushtool") || go.isa ("uitoggletool");
++}
++
++static void
++tools_changed (const graphics_object& go)
++{
++  double fig = figure_of (go);
++  ui_post_fn ([fig] () { refresh_figure_tools (fig); });
++}
++
+ static int
+ idle_hook ()
+ {
+@@ -2114,7 +2840,12 @@ public:
+ 
+   bool initialize (const graphics_object& go)
+   {
+-    if ((go.isa ("uicontrol") || go.isa ("uipanel")
++    if (is_tool (go) && riscos_wimp::active ())
++      {
++        tools_changed (go);
++        return true;
++      }
++    if ((go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uitable")
+          || go.isa ("uibuttongroup")) && riscos_wimp::active ())
+       {
+         ui_build (go);
+@@ -2153,11 +2884,18 @@ public:
+ 
+   void update (const graphics_object& go, int id)
+   {
+-    if (go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uibuttongroup"))
++    if (is_tool (go))
++      {
++        if (riscos_wimp::active ())
++          tools_changed (go);
++        return;
++      }
++    if (go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uibuttongroup")
++        || go.isa ("uitable"))
+       {
+         if (! riscos_wimp::active ())
+           return;
+-        if (go.isa ("uicontrol"))
++        if (go.isa ("uicontrol") || go.isa ("uitable"))
+           ui_build (go);
+         else
+           ui_rebuild_figure (figure_of (go));  // its contents move too
+@@ -2216,7 +2954,14 @@ public:
+ 
+   void finalize (const graphics_object& go)
+   {
+-    if (go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uibuttongroup"))
++    if (is_tool (go))
++      {
++        if (riscos_wimp::active ())
++          tools_changed (go);
++        return;
++      }
++    if (go.isa ("uicontrol") || go.isa ("uipanel") || go.isa ("uibuttongroup")
++        || go.isa ("uitable"))
+       {
+         ui_destroy (go.get_handle ().value ());
+         return;
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index fe7511a..8237928 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -188,6 +188,7 @@ static char s_title[40] = "Octave: starting";
+ static void read_output ();
+ static void console_refresh (bool scroll_to_end);
+ static bool caret_in_console ();
++static bool caret_kept_elsewhere ();
+ static void place_caret ();
+ 
+ // ---------------------------------------------------------------------
+@@ -683,10 +684,31 @@ console_refresh (bool scroll_to_end)
+   // follows the text only if it is in the console already (given when the
+   // console opens, or by a click), so keys typed then are kept for the
+   // prompt and the caret isn't taken from another task.
+-  if (s_reading || (! s_started && caret_in_console ()))
++  if ((s_reading && ! caret_kept_elsewhere ())
++      || (! s_started && caret_in_console ()))
+     place_caret ();
+ }
+ 
++// Windows whose caret the console leaves alone (figures, controls).
++static std::map<int, bool> s_caret_keepers;
++
++void
++keep_caret_in (int handle, bool on)
++{
++  if (on)
++    s_caret_keepers[handle] = true;
++  else
++    s_caret_keepers.erase (handle);
++}
++
++static bool
++caret_kept_elsewhere ()
++{
++  int cb[6];
++  return ! _swix (Wimp_GetCaretPosition, _IN (1), cb)
++         && s_caret_keepers.count (cb[0]);
++}
++
+ static bool
+ caret_in_console ()
+ {
+@@ -1238,9 +1260,8 @@ poll_once (bool block_wait)
+                     s_sel = false;
+                     s_sel_l0 = s_sel_l1 = line;
+                     s_sel_c0 = s_sel_c1 = col;
+-                    console_refresh (false);   // puts the caret back
+-                    if (! s_reading)
+-                      place_caret ();          // starting or busy: type ahead
++                    console_refresh (false);
++                    place_caret ();            // a click here: the caret comes here
+                   }
+                 else if (b & 0x40)             // Select drag: select
+                   {
+@@ -3504,6 +3525,7 @@ void interrupt_running () { }
+ int command_count () { return 0; }
+ void queue_command (const std::string&) { }
+ void show_console () { }
++void keep_caret_in (int, bool) { }
+ dialog_result run_dialog (const dialog_spec&) { return dialog_result (); }
+ bool show_dialog (const dialog_spec&, const std::function<void (int)>&) { return false; }
+ void set_command_line (const std::string&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 76f82a1..2a652ef 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -213,6 +213,10 @@ extern OCTAVE_API void select_all ();
+ // Put text on the command line (to edit before running it).
+ extern OCTAVE_API void set_command_line (const std::string& text);
+ 
++// The console takes the caret back to its input line at the prompt,
++// except from these windows (a figure with key callbacks, a control).
++extern OCTAVE_API void keep_caret_in (int handle, bool on);
++
+ // Open the console window at the front.
+ extern OCTAVE_API void show_console ();
+ 
+-- 
+2.43.0
+

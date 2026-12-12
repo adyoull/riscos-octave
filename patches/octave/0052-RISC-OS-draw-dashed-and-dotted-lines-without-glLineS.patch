@@ -1,0 +1,236 @@
+From b659d8f38dfadf5dec0478b2b461549354f936f8 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:39:42 +0200
+Subject: [PATCH 52/52] RISC OS: draw dashed and dotted lines without
+ glLineStipple
+
+The GPU drivers behind RISC3D (v3d, vc4, etnaviv, panfrost) ignore line
+stipple and Mesa doesn't emulate it for them, so dashed lines were
+solid on the Pi.  riscos_gl_functions collects a stippled line strip,
+takes it to window pixels and draws the pattern's on runs as plain
+lines, on every path so figures look the same everywhere.
+
+---
+ libinterp/corefcn/riscos-toolkit.cc | 192 +++++++++++++++++++++++++++-
+ 1 file changed, 190 insertions(+), 2 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index dec523e..97293c0 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -74,6 +74,194 @@
+ 
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
++// Dashed and dotted lines drawn by Octave itself.  Octave asks for them
++// with glLineStipple, which the GPU drivers behind RISC3D ignore (v3d,
++// vc4, etnaviv and panfrost have no line stipple, and Mesa doesn't
++// emulate it for them), so the lines came out solid on the Pi.  Here a
++// stippled GL_LINES / GL_LINE_STRIP / GL_LINE_LOOP is collected, its
++// vertices are taken to window pixels, and the pattern is applied there:
++// the "on" runs are drawn as plain GL_LINES.  It's used on every path, so
++// figures look the same in software and on the GPU.
++class riscos_gl_functions : public opengl_functions
++{
++public:
++
++  riscos_gl_functions () = default;
++
++  void glLineStipple (GLint factor, GLushort pattern)
++  {
++    m_factor = (factor < 1 ? 1 : factor);
++    m_pattern = pattern;
++  }
++
++  void glEnable (GLenum cap)
++  {
++    if (cap == GL_LINE_STIPPLE)
++      m_stipple = true;
++    else
++      opengl_functions::glEnable (cap);
++  }
++
++  void glDisable (GLenum cap)
++  {
++    if (cap == GL_LINE_STIPPLE)
++      m_stipple = false;
++    else
++      opengl_functions::glDisable (cap);
++  }
++
++  void glBegin (GLenum mode)
++  {
++    if (m_stipple && m_pattern != 0xFFFF
++        && (mode == GL_LINES || mode == GL_LINE_STRIP || mode == GL_LINE_LOOP))
++      {
++        m_collect = true;
++        m_mode = mode;
++        m_verts.clear ();
++      }
++    else
++      opengl_functions::glBegin (mode);
++  }
++
++  void glEnd ()
++  {
++    if (m_collect)
++      {
++        m_collect = false;
++        dash ();
++      }
++    else
++      opengl_functions::glEnd ();
++  }
++
++  void glVertex2d (GLdouble x, GLdouble y) { vertex (x, y, 0); }
++  void glVertex3d (GLdouble x, GLdouble y, GLdouble z) { vertex (x, y, z); }
++  void glVertex3dv (const GLdouble *v) { vertex (v[0], v[1], v[2]); }
++
++  void glColor3dv (const GLdouble *v) { colour (v[0], v[1], v[2], 1); }
++  void glColor3f (GLfloat r, GLfloat g, GLfloat b) { colour (r, g, b, 1); }
++  void glColor3fv (const GLfloat *v) { colour (v[0], v[1], v[2], 1); }
++  void glColor4d (GLdouble r, GLdouble g, GLdouble b, GLdouble a)
++  { colour (r, g, b, a); }
++  void glColor4f (GLfloat r, GLfloat g, GLfloat b, GLfloat a)
++  { colour (r, g, b, a); }
++  void glColor4fv (const GLfloat *v) { colour (v[0], v[1], v[2], v[3]); }
++
++private:
++
++  struct vert
++  {
++    double x, y, z;      // as given
++    double wx, wy;       // window pixels
++    bool has_colour;
++    double c[4];
++  };
++
++  void vertex (double x, double y, double z)
++  {
++    if (! m_collect)
++      {
++        opengl_functions::glVertex3d (x, y, z);
++        return;
++      }
++    vert v = { x, y, z, 0, 0, m_pending, { m_c[0], m_c[1], m_c[2], m_c[3] } };
++    m_pending = false;
++    m_verts.push_back (v);
++  }
++
++  void colour (double r, double g, double b, double a)
++  {
++    if (m_collect)
++      {
++        m_c[0] = r; m_c[1] = g; m_c[2] = b; m_c[3] = a;
++        m_pending = true;
++      }
++    else
++      opengl_functions::glColor4d (r, g, b, a);
++  }
++
++  void dash ()
++  {
++    if (m_pending)
++      {
++        // A colour after the last vertex still sets the current colour.
++        opengl_functions::glColor4d (m_c[0], m_c[1], m_c[2], m_c[3]);
++        m_pending = false;
++      }
++    if (m_verts.size () < 2)
++      return;
++
++    GLdouble mv[16], pr[16];
++    GLint vp[4];
++    opengl_functions::glGetDoublev (GL_MODELVIEW_MATRIX, mv);
++    opengl_functions::glGetDoublev (GL_PROJECTION_MATRIX, pr);
++    opengl_functions::glGetIntegerv (GL_VIEWPORT, vp);
++    for (vert& v : m_verts)
++      {
++        double e[4], c[4];
++        for (int i = 0; i < 4; i++)
++          e[i] = mv[i] * v.x + mv[4+i] * v.y + mv[8+i] * v.z + mv[12+i];
++        for (int i = 0; i < 4; i++)
++          c[i] = pr[i] * e[0] + pr[4+i] * e[1] + pr[8+i] * e[2] + pr[12+i] * e[3];
++        double w = (c[3] != 0 ? c[3] : 1);
++        v.wx = vp[0] + (c[0] / w + 1) * 0.5 * vp[2];
++        v.wy = vp[1] + (c[1] / w + 1) * 0.5 * vp[3];
++      }
++
++    opengl_functions::glBegin (GL_LINES);
++    double counter = 0;
++    std::size_t n = m_verts.size ();
++    std::size_t nseg = (m_mode == GL_LINES ? n / 2
++                        : m_mode == GL_LINE_LOOP ? n : n - 1);
++    for (std::size_t s = 0; s < nseg; s++)
++      {
++        const vert& a = (m_mode == GL_LINES ? m_verts[2*s] : m_verts[s]);
++        const vert& b = (m_mode == GL_LINES ? m_verts[2*s+1]
++                         : m_verts[(s + 1) % n]);
++        if (m_mode == GL_LINES)
++          counter = 0;               // as GL: the pattern restarts
++        if (a.has_colour)
++          opengl_functions::glColor4d (a.c[0], a.c[1], a.c[2], a.c[3]);
++        double len = std::hypot (b.wx - a.wx, b.wy - a.wy);
++        if (len <= 0)
++          continue;
++        // Walk the segment in steps that end where the pattern bit changes.
++        double done = 0;
++        while (done < len)
++          {
++            double unit = std::floor (counter / m_factor);
++            int bit = static_cast<int> (std::fmod (unit, 16.0));
++            bool on = (m_pattern >> bit) & 1;
++            double to_next = (unit + 1) * m_factor - counter;
++            double step = std::min (to_next, len - done);
++            if (on)
++              {
++                double t0 = done / len, t1 = (done + step) / len;
++                opengl_functions::glVertex3d (a.x + (b.x - a.x) * t0,
++                                              a.y + (b.y - a.y) * t0,
++                                              a.z + (b.z - a.z) * t0);
++                opengl_functions::glVertex3d (a.x + (b.x - a.x) * t1,
++                                              a.y + (b.y - a.y) * t1,
++                                              a.z + (b.z - a.z) * t1);
++              }
++            done += step;
++            counter += step;
++          }
++      }
++    opengl_functions::glEnd ();
++    m_verts.clear ();
++  }
++
++  bool m_stipple = false;
++  bool m_collect = false;
++  GLenum m_mode = GL_LINES;
++  GLint m_factor = 1;
++  GLushort m_pattern = 0xFFFF;
++  std::vector<vert> m_verts;
++  bool m_pending = false;
++  double m_c[4] = { 0, 0, 0, 1 };
++};
++
+ // One EGL display and context for the whole program.  Figures drawn
+ // off-screen (print, getframe) use one pbuffer, made again when the size
+ // changes; figure windows on the desktop each have a window surface.
+@@ -2660,7 +2848,7 @@ draw_window (double h, fig_window& fw)
+   // changed draw again straight away (at most three times).
+   for (int pass = 0; pass < 3; pass++)
+     {
+-      opengl_functions glfcns;
++      riscos_gl_functions glfcns;
+       opengl_renderer r (glfcns);
+       r.set_viewport (w, hh);
+       r.set_device_pixel_ratio (1);
+@@ -3043,7 +3231,7 @@ public:
+ 
+     riscos_egl::instance ().make_current (w, h);
+ 
+-    opengl_functions glfcns;
++    riscos_gl_functions glfcns;
+     opengl_renderer r (glfcns);
+     r.set_viewport (w, h);
+     r.set_device_pixel_ratio (dpr);
+-- 
+2.43.0
+
