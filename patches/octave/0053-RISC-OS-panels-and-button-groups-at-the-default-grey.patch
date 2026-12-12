@@ -1,0 +1,80 @@
+From afee9559b7b91b572707e3ab660a2c852ba29988 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 11:45:29 +0200
+Subject: [PATCH] RISC OS: panels and button groups at the default grey take
+ the figure's colour
+
+uipanel and uibuttongroup left at the default background grey were drawn
+grey on a white figure, and the radio buttons in them took that grey.
+The colour a control sits on is now found by walking up through panels
+at the default colour to the figure.
+
+---
+ libinterp/corefcn/riscos-toolkit.cc | 44 +++++++++++++++++++----------
+ 1 file changed, 29 insertions(+), 15 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 97293c0..8b165e5 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -2446,28 +2446,42 @@ ui_build (const graphics_object& go)
+       label = go.get ("title").string_value ();
+     }
+ 
+-  // Its background: a control's own colour; but text, check boxes, radio
+-  // buttons and sliders left at the default grey take the colour of what
+-  // they are on (figure or panel), so they don't stand out as grey boxes.
++  // Its background: a control's own colour; but panels, button groups,
++  // text, check boxes, radio buttons, sliders and buttons left at the
++  // default grey take the colour of what they are on (the figure, or a
++  // panel that itself has a colour), so they don't stand out as grey
++  // boxes on a white figure.
+   {
+-    graphics_object par = gh_mgr.get_object (go.get_parent ());
+-    unsigned parent_bg = 0xFFFFFF00u;
+-    if (par && par.isa ("figure"))
+-      parent_bg = ui_rgb (par.get ("color"), 0xFFFFFF00u);
+-    else if (par)
+-      parent_bg = ui_rgb (par.get ("backgroundcolor"), 0xF0F0F000u);
++    auto is_dflt = [] (const octave_value& v)
++    {
++      Matrix m = v.is_defined () ? v.matrix_value () : Matrix ();
++      return (m.numel () == 3 && std::abs (m(0) - 0.94) < 0.005
++              && std::abs (m(1) - 0.94) < 0.005
++              && std::abs (m(2) - 0.94) < 0.005);
++    };
++    // The colour a child of OBJ is drawn on.
++    std::function<unsigned (const graphics_object&)> under
++      = [&] (const graphics_object& obj) -> unsigned
++    {
++      if (! obj)
++        return 0xFFFFFF00u;
++      if (obj.isa ("figure"))
++        return ui_rgb (obj.get ("color"), 0xFFFFFF00u);
++      octave_value bg = obj.get ("backgroundcolor");
++      if (is_dflt (bg))
++        return under (gh_mgr.get_object (obj.get_parent ()));
++      return ui_rgb (bg, 0xF0F0F000u);
++    };
++    unsigned parent_bg = under (gh_mgr.get_object (go.get_parent ()));
+     octave_value own = go.get ("backgroundcolor");
+     unsigned mine = ui_rgb (own, parent_bg);
+-    Matrix m = own.is_defined () ? own.matrix_value () : Matrix ();
+-    bool dflt = (m.numel () == 3 && std::abs (m(0) - 0.94) < 0.005
+-                 && std::abs (m(1) - 0.94) < 0.005
+-                 && std::abs (m(2) - 0.94) < 0.005);
+-    bool sits_on = (c.style == "text" || c.style == "checkbox"
++    bool sits_on = (c.type == "uipanel" || c.type == "uibuttongroup"
++                    || c.style == "text" || c.style == "checkbox"
+                     || c.style == "radiobutton" || c.style == "slider"
+                     || c.style == "frame" || c.style == "pushbutton"
+                     || c.style == "togglebutton" || c.style == "edit"
+                     || c.style == "popupmenu");
+-    c.bg = (sits_on && dflt) ? parent_bg : mine;
++    c.bg = (sits_on && is_dflt (own)) ? parent_bg : mine;
+     if (c.style == "listbox")
+       c.bg = 0xFFFFFF00u;
+   }
+-- 
+2.43.0
+

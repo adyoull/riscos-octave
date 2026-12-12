@@ -16,6 +16,7 @@ Fixes:
 - Dashed and dotted lines were drawn solid on the Raspberry Pi. Octave now draws the dashes itself.
 - A new script saved into the current folder wasn't found until Octave was restarted, because RISC OS discs don't update a folder's date. The current folder and your own folders are now read again each time.
 - A figure window is never narrower than its toolbar.
+- Panels and button groups left at the default grey now take the figure's colour, so radio buttons in a group no longer sit on a grey box.
 - Built with UnixLib 5.0.3.13.
 
 
