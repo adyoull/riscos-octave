@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos3, 12 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos5, 13 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -10,9 +10,11 @@ The User guide (on the icon bar menu, or Guide.index here) explains
 everything below step by step.
 
 Starting
-  Double-click !Octave.  A console window opens with the Files and Study
-  windows; type commands at the "octave:1>" prompt.  The desktop keeps
-  running while Octave starts and while it works.
+  Keep !Octave and the Forge folder together in the Octave folder (move
+  the whole Octave folder where you like).  Double-click !Octave.  A
+  console window opens with the Files and Study windows; type commands
+  at the "octave:1>" prompt.  The desktop keeps running while Octave
+  starts and while it works.
 
 What you get
   - The Octave language and its function library: linear algebra
@@ -34,12 +36,28 @@ What you get
     toolbar buttons, mouse and key callbacks, ginput.
   - A debugger window (breakpoints, Step, Continue) and a variable
     editor (openvar, or double-click in Workspace).
-  - print and saveas to PDF, EPS, PostScript, SVG and TikZ, as well as
-    PNG and JPEG.
-  - publish, help and doc; pkg install and load; zip, tar and friends
-    through SparkFS.
+  - Save as... on a figure's menu: a save box for Draw files (lines and
+    text kept, in RISC OS fonts), sprites, PNG, JPEG, PDF, SVG and EPS;
+    drag the icon to a Filer window or straight into Draw or Paint.
+    print and saveas write the same formats (print -ddraw, -dsprite),
+    and PostScript and TikZ too.
+  - Octave Forge packages, in the Forge folder beside !Octave: control
+    (with SLICOT), signal, statistics, optim, image, io, struct and
+    datatypes (table, datetime...).  "pkg list" shows them; "pkg load
+    signal" makes a package's functions available, "pkg unload" takes
+    them away.  To add a package built for this Octave, copy its folder
+    into Forge.
+  - Side by side (icon bar menu): your script in its editor down the
+    left, the figures top right, the console and Workspace below them.
+  - edit, New and the Files window open scripts in StrongED when the
+    Filer has seen it.  An Octave colouring mode for StrongED comes in
+    StrongED.Octave here; the first time Octave starts it copies it into
+    StrongED's user modes if it isn't there (it never replaces one).
+  - jsonencode and jsondecode.
+  - publish, help and doc; zip, tar and friends through SparkFS.
   - Examples: a climate study's data, complex numbers, signals, a
-    figure with controls (uitest) and a function to debug (dbgdemo).
+    figure with controls (uitest), a function to debug (dbgdemo) and a
+    Christmas tree drawn from formulae (xmastree).
 
 Not yet
   - Java.
@@ -58,6 +76,9 @@ Linux.
 System variables (optional)
   Octave$NoMWC    set: don't use the worker cores
   Octave$Threads  1 to 8: how many threads the maths library uses
+  Octave$Forge    another folder to use as the Forge folder
+  Octave$TimeZone a time zone for datetime, e.g. Europe/Paris (else the
+                  territory's: Europe/London for the UK)
 
 Files
   octave          the program (ELF)
@@ -66,6 +87,9 @@ Files
   Guide           the User guide (HTML)
   Examples        example scripts and data
   Licences        the licences of Octave and the libraries in it
+  ..Forge         (beside !Octave) the packages: a folder each, with its
+                  function files, packinfo (description, licence) and
+                  ForgeCode (its compiled functions)
 
 Octave is free software under the GNU General Public Licence, version 3
 or later, and comes with no warranty; see Licences.  The source of this

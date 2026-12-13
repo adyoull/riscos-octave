@@ -1,7 +1,7 @@
-From 02c750ec228dd9065ff044ae14197b109ff0f010 Mon Sep 17 00:00:00 2001
+From 60df35d92bc6de82d2af18420726b4e3b3c2a6be Mon Sep 17 00:00:00 2001
 From: Andrew Youll <adyoull@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 00:15:00 +0000
-Subject: [PATCH] RISC OS: load Octave Forge packages' compiled code from a
+Subject: [PATCH] RISC OS: load Octave Forge packages' compiled code from a 
  Forge folder
 
 RISC OS has no dlopen for Octave to use, so Octave loads compiled package
@@ -12,7 +12,8 @@ packinfo/DESCRIPTION, with no install step (forge_packages.m).
 A package folder's ForgeCode file is an ld -r ELF object made from the
 package's C, C++ and Fortran sources (the port's forge/ scripts).  When
 pkg load adds the folder to the path, riscos-forge-load.cc reads it,
-places its sections, applies its ARM relocations against the names the
+places its sections in memory mapped with PROT_EXEC (a Raspberry Pi
+enforces execute permission), applies its ARM relocations against the names the
 program exports (it is linked -rdynamic; names are found through
 ld-riscos's hash tables), reaches far calls and far PREL31 references
 through veneers, runs its constructors, gives its exception index to
@@ -28,11 +29,11 @@ riscos-forge-load.cc is compiled and linked by the port's build scripts
 (it is not in module.mk).  __forge_load__ (FILE) loads a file directly.
 ---
  libinterp/corefcn/load-path.cc           |  20 +
- libinterp/corefcn/riscos-forge-load.cc   | 668 +++++++++++++++++++++++
+ libinterp/corefcn/riscos-forge-load.cc   | 714 +++++++++++++++++++++++
  libinterp/corefcn/symtab.cc              |  11 +
- scripts/pkg/private/forge_packages.m     |  62 +++
+ scripts/pkg/private/forge_packages.m     |  62 ++
  scripts/pkg/private/installed_packages.m |   2 +
- 5 files changed, 763 insertions(+)
+ 5 files changed, 809 insertions(+)
  create mode 100644 libinterp/corefcn/riscos-forge-load.cc
  create mode 100644 scripts/pkg/private/forge_packages.m
 
@@ -80,10 +81,10 @@ index 22860bf..2da7e20 100644
  // FIXME: maybe we should also maintain a map to speed up this method of
 diff --git a/libinterp/corefcn/riscos-forge-load.cc b/libinterp/corefcn/riscos-forge-load.cc
 new file mode 100644
-index 0000000..7225a45
+index 0000000..632796f
 --- /dev/null
 +++ b/libinterp/corefcn/riscos-forge-load.cc
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,714 @@
 +////////////////////////////////////////////////////////////////////////
 +//
 +// RISC OS: load an Octave Forge package's compiled functions.
@@ -115,6 +116,7 @@ index 0000000..7225a45
 +
 +#if defined (__riscos__)
 +
++#include <cstdarg>
 +#include <cstdint>
 +#include <cstdio>
 +#include <cstdlib>
@@ -126,6 +128,7 @@ index 0000000..7225a45
 +#include <algorithm>
 +
 +#include <kernel.h>
++#include <sys/mman.h>
 +#include <swis.h>
 +
 +#include "defun.h"
@@ -213,6 +216,26 @@ index 0000000..7225a45
 +        return o.exidx;
 +      }
 +  return __real___gnu_Unwind_Find_exidx (addr, nrec);
++}
++
++// Octave$ForgeTrace names a file to which the loader appends what it is
++// doing, step by step (the file is closed after each line, so it can be
++// read even if Octave stops).
++static void
++forge_trace (const char *fmt, ...)
++{
++  const char *name = std::getenv ("Octave$ForgeTrace");
++  if (! name || ! *name)
++    return;
++  FILE *f = std::fopen (name, "a");
++  if (! f)
++    return;
++  va_list ap;
++  va_start (ap, fmt);
++  std::vfprintf (f, fmt, ap);
++  va_end (ap);
++  std::fputc ('\n', f);
++  std::fclose (f);
 +}
 +
 +// Package code registers its static destructors with __cxa_atexit, which
@@ -323,8 +346,13 @@ index 0000000..7225a45
 +
 +// Load FILE; returns the number of functions it registered.
 +int
-+riscos_forge_load (interpreter& interp, const std::string& file)
++riscos_forge_load (interpreter& interp, const std::string& file_arg)
 +{
++  // The same file by any name is loaded once.
++  std::string file = sys::canonicalize_file_name (file_arg);
++  if (file.empty ())
++    file = file_arg;
++  forge_trace ("load %s", file.c_str ());
 +  auto lf = loaded_files.find (file);
 +  if (lf != loaded_files.end ())
 +    return lf->second.installed ? 0 : install_file (interp, lf->second);
@@ -340,6 +368,7 @@ index 0000000..7225a45
 +  std::fclose (f);
 +  if (! ok)
 +    error ("__forge_load__: can't read %s", file.c_str ());
++  forge_trace ("read %ld bytes", len);
 +
 +  const char *img = buf.data ();
 +  const Ehdr *eh = reinterpret_cast<const Ehdr *> (img);
@@ -413,16 +442,25 @@ index 0000000..7225a45
 +  uint32_t slot_base = size;
 +  size += 4 * nsyms;
 +
-+  char *mem = static_cast<char *> (std::malloc (size + 8));
-+  if (! mem)
++  forge_trace ("layout: %u bytes, %d symbols", size, nsyms);
++  // Memory the code can run in: an anonymous mapping with PROT_EXEC.
++  // UnixLib gives each page of its mappings the access asked for, so
++  // malloc's memory (which can be such a mapping, read and write only) is
++  // not executable on a machine that enforces it, such as a Raspberry Pi.
++  size = (size + 4095) & ~4095u;
++  void *map = mmap (nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC,
++                    MAP_PRIVATE | MAP_ANON, -1, 0);
++  if (map == MAP_FAILED)
 +    error ("__forge_load__: not enough memory for %s (%u bytes)",
 +           file.c_str (), size);
-+  mem = reinterpret_cast<char *> ((reinterpret_cast<uint32_t> (mem) + 7) & ~7u);
++  char *mem = static_cast<char *> (map);
 +  std::memset (mem, 0, size);
 +  uint32_t base = reinterpret_cast<uint32_t> (mem);
 +  for (int i = 0; i < nsh; i++)
 +    if ((sh[i].sh_flags & SHF_ALLOC) && sh[i].sh_type != SHT_NOBITS)
 +      std::memcpy (mem + sec_off[i], img + sh[i].sh_offset, sh[i].sh_size);
++
++  forge_trace ("memory at &%08x", reinterpret_cast<uint32_t> (mem));
 +
 +  // Symbol values.
 +  std::vector<uint32_t> value (nsyms, 0);
@@ -437,6 +475,7 @@ index 0000000..7225a45
 +      if (s.st_shndx == SHN_UNDEF)
 +        {
 +          bool found;
++          forge_trace ("  find %s", name);
 +          value[i] = program_symbol (name, found);
 +          if (! found && bind != STB_WEAK && *name)
 +            {
@@ -468,6 +507,8 @@ index 0000000..7225a45
 +             file.c_str (), missing.c_str ());
 +    }
 +
++  forge_trace ("symbols done");
++
 +  // A veneer for symbol SI (at S): LDR pc, [pc, #-4]; .word S.
 +  auto make_veneer = [&] (int si, uint32_t S) -> uint32_t
 +  {
@@ -492,6 +533,7 @@ index 0000000..7225a45
 +        continue;
 +      const Rel *rel = reinterpret_cast<const Rel *> (img + sh[i].sh_offset);
 +      int nrel = sh[i].sh_size / sizeof (Rel);
++      forge_trace ("relocating section %d: %d relocations", target, nrel);
 +      char *sec = mem + sec_off[target];
 +      for (int k = 0; k < nrel; k++)
 +        {
@@ -579,7 +621,9 @@ index 0000000..7225a45
 +    }
 +
 +  // Make the new code visible to instruction fetch.
++  forge_trace ("synchronise &%08x-&%08x", base, base + size - 1);
 +  _swix (OS_SynchroniseCodeAreas, _INR (0, 2), 1, base, base + size - 1);
++  forge_trace ("exception index");
 +
 +  // The exception index, sorted by address as the unwinder expects.
 +  loaded_object obj = { base, base + size, 0, 0 };
@@ -636,6 +680,7 @@ index 0000000..7225a45
 +  last_size = size;
 +
 +  // Constructors.
++  forge_trace ("constructors");
 +  for (int i = 0; i < nsh; i++)
 +    if (sh[i].sh_type == SHT_INIT_ARRAY)
 +      {
@@ -657,6 +702,7 @@ index 0000000..7225a45
 +  if (! install)
 +    error ("__forge_load__: %s has no riscos_forge_install", file.c_str ());
 +
++  forge_trace ("install");
 +  loaded_file& entry = loaded_files[file];
 +  entry.install = install;
 +  entry.installed = false;
@@ -672,6 +718,7 @@ index 0000000..7225a45
 +  for (const auto& nm : symtab.built_in_function_names ())
 +    before[nm] = symtab.find_built_in_function (nm);
 +  int n = entry.install (symtab);
++  forge_trace ("installed %d", n);
 +  entry.previous.clear ();
 +  for (const auto& nm : symtab.built_in_function_names ())
 +    {

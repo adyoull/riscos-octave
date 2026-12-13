@@ -2,7 +2,7 @@
 
 A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
 
-**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos3.zip` with SparkFS or another unzipper that keeps RISC OS filetypes, then double-click `!Octave`.
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos5.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
 
 ![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
 
@@ -19,22 +19,26 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
   - FFTs (FFTW), sparse matrices (SuiteSparse) and DAE solvers (SUNDIALS IDA);
   - optimisation (GLPK), Qhull and ARPACK;
   - classdef classes, strings, cells and structs.
-- Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them as PNG or JPEG, or as PDF, EPS, PostScript, SVG or TikZ (`print -dpdf`, through gl2ps).
-- Console, Files, Workspace, Command History and Help windows, each with a toolbar.
+- Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them from a RISC OS save box (drag to a Filer window, or into Draw or Paint) as **Draw files** (lines and text kept, in RISC OS fonts), sprites, PNG or JPEG, or as PDF, EPS, PostScript, SVG or TikZ (`print -ddraw`, `print -dpdf`, through gl2ps).
+- Console, Files, Workspace, Command History and Help windows, each with a toolbar, and a Side by side layout that puts your script, its figures, the console and the Workspace in view together.
+- Scripts open in StrongED, with an Octave colouring mode that comes with the app.
 - Dialog boxes from scripts: `questdlg`, `inputdlg`, `listdlg`, `msgbox`, `errordlg`, `waitbar`, `uigetfile`, `uiputfile` and `uigetdir`.
 - Controls in figures: `uicontrol` (every style), `uipanel`, `uibuttongroup`, `uimenu`, `uicontextmenu`, `uitable`, toolbar buttons, mouse and key callbacks, `ginput`.
 - A debugger window (breakpoints, Step, Step in, Step out, Continue) and a variable editor (`openvar`).
 - The Study window builds a data study from menus (CSV import, tidy, plot, fit) and publishes it as a web page.
 - `publish`, `help`, `doc` and `pkg`. Zip and tar go through SparkFS.
 - JSON: `jsonencode` and `jsondecode` (RapidJSON).
-- Octave Forge packages, compiled code included (not yet in a release; see below): control (with SLICOT), signal, statistics, optim, image, io, struct and datatypes (`table`, `datetime` and friends).
+- Octave Forge packages, compiled code included (see below): control (with SLICOT), signal, statistics, optim, image, io, struct and datatypes (`table`, `datetime` and friends).
 - A user guide (HTML, in `!Octave.Guide`).
 
 Not yet working:
 - Java.
 
+| ![Side by side: a script in StrongED with the Octave mode, its figure, the console and the Workspace](screenshots/side-by-side.png) |
+|---|
+
 ## Octave Forge packages
-From the next release the zip holds a folder called `Octave` with `!Octave` and `Forge` side by side. Each folder in `Forge` is a package. Nothing needs installing: `pkg list` shows what is there, and
+The zip holds a folder called `Octave` with `!Octave` and `Forge` side by side. Each folder in `Forge` is a package. Nothing needs installing: `pkg list` shows what is there, and
 
 ```
 pkg load signal
@@ -42,6 +46,9 @@ upfirdn ([1 2 3], 1, 2)
 ```
 
 works as on other systems. `pkg unload` takes a package's functions away again.
+
+| ![signal's butter and filtfilt, and control's step response](screenshots/forge-plots.png) | ![pkg list, and a datatypes table](screenshots/forge-packages.png) |
+|---|---|
 
 RISC OS has no `dlopen` for Octave, so a package's compiled functions are in its folder's `ForgeCode` file (an ELF relocatable object), which Octave loads itself on `pkg load` (`libinterp/corefcn/riscos-forge-load.cc`). A `ForgeCode` file is stamped with the Octave API version it was built for, and Octave refuses one built for another version, so packages work with every build of the same Octave version. The packages are built by `build/85-forge.sh` with the scripts in `forge/`.
 

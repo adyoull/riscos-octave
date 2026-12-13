@@ -1,0 +1,583 @@
+From 33db47905bba60659016ebfecd8871f48663083f Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 13:00:00 +0000
+Subject: [PATCH] RISC OS: Draw and Sprite export; a save box for figures
+
+print -ddraw writes a RISC OS Draw file through a new gl2ps back end
+(GL2PS_DRAW, in the port's gl2ps patch): paths for lines and filled
+triangles, Draw text objects in RISC OS fonts (rotated text as
+transformed text), pictures as sprite objects.  gl2ps-print.cc maps the
+"draw" terminal to it and places text by its bottom left corner, as for
+PDF.  print -dsprite (or -dspr) writes a 32 bpp sprite through imwrite.
+Files from print get their RISC OS type (__riscos_set_filetype__).
+
+Save as... on a figure's menu opens a RISC OS save box: a list of formats
+(PNG, JPEG, Sprite, Draw, PDF, SVG, EPS) whose choice changes the file
+icon; drag the icon to a Filer window, into a program such as Draw or
+Paint (the data transfer protocol finishes with Message_DataLoad), or onto
+Octave's Files window, or type a name and click Save.  The wimp layer's
+save box gained list_filetypes, show_dialog_result, send_data_load and
+set_save_target; a drop on a window handle that looks negative is no
+longer taken as nowhere.
+---
+ libinterp/corefcn/gl2ps-print.cc              |  10 +-
+ libinterp/corefcn/riscos-image.cc             |  20 +++
+ libinterp/corefcn/riscos-toolkit.cc           |  89 +++++++++++--
+ liboctave/util/riscos-filer.cc                |   1 +
+ liboctave/util/riscos-wimp.cc                 | 118 +++++++++++++++++-
+ liboctave/util/riscos-wimp.h                  |  22 ++++
+ scripts/image/imformats.m                     |   2 +-
+ scripts/image/private/__riscos_imwrite__.m    |   1 +
+ scripts/plot/util/private/__opengl_print__.m  |  10 +-
+ .../plot/util/private/__print_parse_opts__.m  |  10 +-
+ 10 files changed, 262 insertions(+), 21 deletions(-)
+
+diff --git a/libinterp/corefcn/gl2ps-print.cc b/libinterp/corefcn/gl2ps-print.cc
+index e4515ea..5cb053e 100644
+--- a/libinterp/corefcn/gl2ps-print.cc
++++ b/libinterp/corefcn/gl2ps-print.cc
+@@ -363,6 +363,11 @@ gl2ps_renderer::draw (const graphics_object& go, const std::string& print_cmd)
+       in_draw = true;
+ 
+       GLint gl2ps_term = GL2PS_PS;
++#if defined (GL2PS_DRAW)
++      if (m_term.find ("draw") != std::string::npos)
++        gl2ps_term = GL2PS_DRAW;
++      else
++#endif
+       if (m_term.find ("eps") != std::string::npos)
+         gl2ps_term = GL2PS_EPS;
+       else if (m_term.find ("pdf") != std::string::npos)
+@@ -1202,9 +1207,10 @@ gl2ps_renderer::render_text (const std::string& txt,
+         gl2psSpecial (GL2PS_EPS, elt.c_str ());
+ 
+     }
+-  else if (m_term.find ("pdf") != std::string::npos)
++  else if (m_term.find ("pdf") != std::string::npos
++           || m_term.find ("draw") != std::string::npos)
+     {
+-      // PDF has no text alignment: give gl2ps the bottom left corner of
++      // PDF (and RISC OS Draw) has no text alignment: give gl2ps the bottom left corner of
+       // the text, as the screen renderer places it (anchor + bbox offset),
+       // so right-aligned tick labels don't run into the axes.
+       GLfloat pos[4] = { 0, 0, 0, 1 };
+diff --git a/libinterp/corefcn/riscos-image.cc b/libinterp/corefcn/riscos-image.cc
+index a4f7ef7..c679e3c 100644
+--- a/libinterp/corefcn/riscos-image.cc
++++ b/libinterp/corefcn/riscos-image.cc
+@@ -313,6 +313,26 @@ Undocumented internal function.  Size and kind of a PNG file.
+ #endif
+ }
+ 
++DEFUN (__riscos_set_filetype__, args, ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {} __riscos_set_filetype__ (@var{filename}, @var{type})
++Undocumented internal function.  Give @var{filename} the RISC OS filetype
++@var{type} (for example 0xAFF for a Draw file).
++@end deftypefn */)
++{
++  if (args.length () != 2)
++    print_usage ();
++
++#if defined (__riscos__)
++  std::string name = args(0).xstring_value ("__riscos_set_filetype__: FILENAME must be a string");
++  int type = args(1).xint_value ("__riscos_set_filetype__: TYPE must be a number");
++  set_filetype (name, type & 0xfff);
++  return ovl ();
++#else
++  err_disabled_feature ("__riscos_set_filetype__", "RISC OS");
++#endif
++}
++
+ DEFUN (__riscos_sprite_write__, args, ,
+        doc: /* -*- texinfo -*-
+ @deftypefn {} {} __riscos_sprite_write__ (@var{img}, @var{filename}, @var{name})
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index cc466a9..9f373c9 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -70,6 +70,7 @@
+ #include <vector>
+ 
+ #include "interpreter-private.h"
++#include "oct-env.h"
+ #include "riscos-filer.h"
+ #include "riscos-wimp.h"
+ 
+@@ -727,8 +728,9 @@ reset_view (double hax)
+     });
+ }
+ 
+-// Save a figure as an image: PNG, or JPEG for a name ending .jpg or .jpeg.
+-// Any other name gets .png added, so the file is always what its name says.
++// Save a figure: the format from the name's ending (.png, .jpg, .spr for a
++// sprite, .aff for a Draw file, .pdf, .svg, .eps).  Any other name gets
++// .png added, so the file is always what its name says.
+ static void
+ save_png (double h, const std::string& w)
+ {
+@@ -745,6 +747,16 @@ save_png (double h, const std::string& w)
+     }
+   if (ext == "jpg" || ext == "jpeg")
+     dev = "-djpeg";
++  else if (ext == "spr" || ext == "sprite" || ext == "ff9")
++    dev = "-dsprite";
++  else if (ext == "aff" || ext == "draw")
++    dev = "-ddraw";
++  else if (ext == "pdf")
++    dev = "-dpdf";
++  else if (ext == "svg")
++    dev = "-dsvg";
++  else if (ext == "eps")
++    dev = "-depsc";
+   else if (ext != "png")
+     name += ".png";
+   later ([h, name, dev] (interpreter& interp)
+@@ -755,6 +767,67 @@ save_png (double h, const std::string& w)
+     });
+ }
+ 
++// Save as... on the figure's menu: a RISC OS save box.  Choose the format,
++// then drag the file icon to a Filer window, or straight into Draw, Paint
++// or another program, or type a name and click Save.  The format chosen
++// last is remembered.
++struct save_format { const char *label; int type; const char *dev; };
++static const save_format s_save_formats[] = {
++  { "PNG picture", 0xB60, "-dpng" },
++  { "JPEG picture", 0xC85, "-djpeg" },
++  { "Sprite (Paint)", 0xFF9, "-dsprite" },
++  { "Draw file (lines and text kept)", 0xAFF, "-ddraw" },
++  { "PDF document", 0xADF, "-dpdf" },
++  { "SVG picture", 0xAAD, "-dsvg" },
++  { "EPS (PostScript)", 0xFF5, "-depsc" },
++};
++static int s_save_format = 3;
++
++static void
++save_box (double h)
++{
++  riscos_wimp::dialog_spec s;
++  char title[64];
++  std::snprintf (title, sizeof (title), "Save figure %d", static_cast<int> (h));
++  s.title = title;
++  s.file_mode = 2;
++  char name[32];
++  std::snprintf (name, sizeof (name), "Figure%d", static_cast<int> (h));
++  s.field_values.push_back (name);
++  s.folder = sys::env::get_current_directory ();
++  for (const save_format& f : s_save_formats)
++    {
++      s.list.push_back (f.label);
++      s.list_filetypes.push_back (f.type);
++    }
++  s.list_selected.push_back (s_save_format);
++  s.filetype = s_save_formats[s_save_format].type;
++  s.buttons = { "Cancel", "Save" };
++  s.default_button = 1;
++  s.cancel_button = 0;
++  riscos_wimp::show_dialog_result
++    (s, [h] (const riscos_wimp::dialog_result& r)
++     {
++       if (r.button != 1 || r.files.empty ())
++         return;
++       int k = r.selected.empty () ? s_save_format : r.selected.front ();
++       if (k < 0 || k >= static_cast<int> (sizeof (s_save_formats) / sizeof (s_save_formats[0])))
++         k = s_save_format;
++       s_save_format = k;
++       std::string path = r.files.front ();
++       std::string dev = s_save_formats[k].dev;
++       riscos_wimp::dialog_result res = r;
++       later ([h, path, dev, res] (interpreter& interp)
++         {
++           interp.feval ("print", ovl (h, dev, "-no-append-file-extension",
++                                       path));
++           octave_stdout << "Figure " << h << " saved as " << path << "\n";
++           riscos_wimp::send_data_load (res, path);
++           riscos_filer::refresh ();
++         });
++     });
++}
++
+ // The figure's uipushtool and uitoggletool objects, after the built-in
+ // buttons on its bar (by figure).
+ static std::map<double, std::vector<double>> s_fig_tools;
+@@ -1290,14 +1363,7 @@ figure_menu (double h, int sx, int sy)
+       m.shaded = shaded;
+       return m;
+     };
+-  menu_item save = mi ("Save as");
+-  menu_item f;
+-  f.text = "PNG or JPEG";
+-  f.writable = true;
+-  char name[40];
+-  std::snprintf (name, sizeof (name), "figure%d.png", static_cast<int> (h));
+-  f.value = name;
+-  save.sub.push_back (f);
++  menu_item save = mi ("Save as...");
+ 
+   std::vector<menu_item> items = {
+     mi ("Rotate", mode == "rotate"),
+@@ -1369,8 +1435,7 @@ figure_menu (double h, int sx, int sy)
+           }
+           break;
+         case 10:
+-          if (p.size () > 1 && ! w.empty ())
+-            save_png (h, w);
++          save_box (h);
+           break;
+         case 11:
+           s_close_queue.push_back (h);
+diff --git a/liboctave/util/riscos-filer.cc b/liboctave/util/riscos-filer.cc
+index a2a9f97..31903f9 100644
+--- a/liboctave/util/riscos-filer.cc
++++ b/liboctave/util/riscos-filer.cc
+@@ -1059,6 +1059,7 @@ create (const callbacks& cb)
+     }
+   s_vis_w = w;
+   riscos_wimp::add_window (s_window, window_event);
++  riscos_wimp::set_save_target (s_window, [] () { return s_dir; });
+   riscos_wimp::add_message_hook (save_hook);
+   return true;
+ }
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 4a7655e..563ee36 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -102,6 +102,7 @@ static bool s_out_dirty = false;
+ static unsigned int s_last_refresh = 0;
+ 
+ static std::map<int, window_handler> s_windows;
++static std::map<int, std::function<std::string ()>> s_save_targets;
+ static std::function<void (int *)> s_drag_end;      // a window's drag
+ static std::vector<std::function<bool (int *)>> s_message_hooks;
+ static std::function<void (int, int)> s_track_motion, s_track_end;
+@@ -2906,6 +2907,7 @@ struct dialog_box
+   int button = -1;
+   dialog_result result;
+   std::function<void (int)> on_done;   // show_dialog
++  std::function<void (const dialog_result&)> on_result;
+ };
+ 
+ static std::map<int, dialog_box *> s_dialogs;
+@@ -2977,6 +2979,18 @@ select_list_item (dialog_box& b, int k, bool on)
+   b.list_on[k] = on;
+   int sb[4] = { b.handle, b.list_icons[k], on ? (1 << 21) : 0, 1 << 21 };
+   _swix (Wimp_SetIconState, _IN (1), sb);
++  // A choice of format: the file icon follows it.
++  if (on && b.file_icon >= 0
++      && k < static_cast<int> (b.spec.list_filetypes.size ()))
++    {
++      b.spec.filetype = b.spec.list_filetypes[k];
++      if (char *t = icon_text (b, b.file_icon))
++        {
++          std::snprintf (t, 9, "file_%03x", b.spec.filetype & 0xFFF);
++          int fb[4] = { b.handle, b.file_icon, 0, 0 };
++          _swix (Wimp_SetIconState, _IN (1), fb);
++        }
++    }
+ }
+ 
+ static void
+@@ -3059,9 +3073,22 @@ finish_dialog (dialog_box& b, int button)
+     }
+   b.done = true;
+   b.button = button;
++  r.filetype = b.spec.filetype;
+   int blk[1] = { b.handle };
+   _swix (Wimp_CloseWindow, _IN (1), blk);
+-  if (b.on_done)
++  if (b.on_result)
++    {
++      std::function<void (const dialog_result&)> f = b.on_result;
++      dialog_result res = b.result;
++      if (res.button == b.spec.cancel_button)
++        res.button = -1;
++      remove_window (b.handle);
++      _swix (Wimp_DeleteWindow, _IN (1), blk);
++      s_dialogs.erase (b.handle);
++      delete &b;
++      f (res);
++    }
++  else if (b.on_done)
+     {
+       std::function<void (int)> f = b.on_done;
+       remove_window (b.handle);
+@@ -3094,8 +3121,38 @@ save_drag_end (int handle)
+   dialog_box& b = *it->second;
+   int ptr[5];
+   _swix (Wimp_GetPointerInfo, _IN (1), ptr);
+-  if (ptr[3] == b.handle || ptr[3] < 0)
++  dbg ("save drag end: at %d %d, window %d icon %d", ptr[0], ptr[1], ptr[3],
++       ptr[4]);
++  // Window handles can look negative; -1 is the background (nowhere), -2
++  // the icon bar (a program's icon: a fine place to drop).
++  if (ptr[3] == b.handle || ptr[3] == -1)
+     return;                                    // dropped on itself, or nowhere
++  if (s_windows.count (ptr[3]))
++    {
++      // One of ours: the Files window takes it into its folder; the
++      // others can't.
++      auto t = s_save_targets.find (ptr[3]);
++      if (t == s_save_targets.end ())
++        return;
++      std::string dir = t->second ();
++      std::string leaf;
++      if (b.file_field >= 0)
++        if (const char *tx = icon_text (b, b.field_icons[b.file_field]))
++          leaf = from_latin1 (tx);
++      std::size_t sl = leaf.find_last_of ("/.:");
++      if (sl != std::string::npos && leaf.find ('/') != std::string::npos)
++        leaf = leaf.substr (leaf.rfind ('/') + 1);
++      else if (sl != std::string::npos)
++        leaf = leaf.substr (sl + 1);
++      if (leaf.empty ())
++        leaf = "Untitled";
++      if (dir.empty () || dir.back () != '/')
++        dir += '/';
++      b.files.assign (1, dir + leaf);
++      b.result.save_ack.clear ();
++      finish_dialog (b, b.spec.default_button);
++      return;
++    }
+   std::string name;
+   if (b.file_field >= 0)
+     if (const char *t = icon_text (b, b.field_icons[b.file_field]))
+@@ -3121,6 +3178,7 @@ save_drag_end (int handle)
+   m[0] = (44 + static_cast<int> (std::strlen (reinterpret_cast<char *> (&m[11]))) + 4) & ~3;
+   _swix (Wimp_SendMessage, _INR (0, 3), 18, m, ptr[3], ptr[4]);
+   b.save_ref = m[2];
++  dbg ("DataSave sent to window %d icon %d: %s, type %x, my_ref %d", ptr[3], ptr[4], reinterpret_cast<char *> (&m[11]), m[10], m[2]);
+ }
+ 
+ static bool
+@@ -3128,6 +3186,8 @@ dialog_message (int *blk)
+ {
+   if (blk[4] != 2)                             // Message_DataSaveAck
+     return false;
++  dbg ("DataSaveAck from task %d, your_ref %d: %s", blk[1], blk[3],
++       reinterpret_cast<const char *> (&blk[11]));
+   for (auto& d : s_dialogs)
+     {
+       dialog_box& b = *d.second;
+@@ -3139,6 +3199,8 @@ dialog_message (int *blk)
+           if (__unixify_std (ro, ux, sizeof (ux), b.spec.filetype))
+             {
+               b.files.assign (1, ux);
++              int n = std::min (std::max (blk[0] / 4, 11), 64);
++              b.result.save_ack.assign (blk, blk + n);
+               finish_dialog (b, b.spec.default_button);
+             }
+           return true;
+@@ -3423,7 +3485,8 @@ make_dialog (const dialog_spec& spec)
+           b.file_icon = dialog_icon (b, cx - 40, y - 84, cx + 40, y,
+                                      0x0000A11Au, sprite, "");
+           y -= 84 + 8;
+-          lab = "Drag the icon to a Filer window, or type a name and click "
++          lab = "Drag the icon to a Filer window or into a program, or type a"
++                " name and click "
+                 + (spec.buttons.empty () ? std::string ("OK")
+                    : spec.buttons[std::min<std::size_t> (spec.default_button,
+                                                          spec.buttons.size () - 1)])
+@@ -3589,6 +3652,52 @@ run_dialog (const dialog_spec& spec)
+   return r;
+ }
+ 
++bool
++show_dialog_result (const dialog_spec& spec,
++                    const std::function<void (const dialog_result&)>& done)
++{
++  dialog_box *bp = make_dialog (spec);
++  if (! bp)
++    return false;
++  bp->on_result = done ? done : [] (const dialog_result&) { };
++  return true;
++}
++
++void
++set_save_target (int handle, const std::function<std::string ()>& folder)
++{
++  if (folder)
++    s_save_targets[handle] = folder;
++  else
++    s_save_targets.erase (handle);
++}
++
++void
++send_data_load (const dialog_result& r, const std::string& unix_path)
++{
++  if (r.save_ack.size () < 11)
++    return;
++  char ro[1024];
++  int ft = 0;
++  if (! __riscosify_std (unix_path.c_str (), 0, ro, sizeof (ro), &ft))
++    return;
++  int len = 0, obj = 0;
++  if (_swix (OS_File, _INR (0, 1) | _OUT (0) | _OUT (4), 17, ro, &obj, &len)
++      || obj != 1)
++    return;
++  int m[64];
++  std::memset (m, 0, sizeof (m));
++  m[3] = r.save_ack[2];                        // your_ref: the ack's my_ref
++  m[4] = 3;                                    // Message_DataLoad
++  m[5] = r.save_ack[5]; m[6] = r.save_ack[6];  // window, icon
++  m[7] = r.save_ack[7]; m[8] = r.save_ack[8];  // x, y
++  m[9] = len;
++  m[10] = r.filetype & 0xFFF;
++  std::snprintf (reinterpret_cast<char *> (&m[11]), 200, "%s", ro);
++  m[0] = (44 + static_cast<int> (std::strlen (reinterpret_cast<char *> (&m[11]))) + 4) & ~3;
++  _swix (Wimp_SendMessage, _INR (0, 2), 18, m, r.save_ack[1]);
++}
++
+ bool
+ show_dialog (const dialog_spec& spec, const std::function<void (int)>& done)
+ {
+@@ -3829,6 +3938,9 @@ int show_grid (int, const grid_spec&, int, int, int, int, const grid_edit_handle
+ void close_grid (int) { }
+ dialog_result run_dialog (const dialog_spec&) { return dialog_result (); }
+ bool show_dialog (const dialog_spec&, const std::function<void (int)>&) { return false; }
++bool show_dialog_result (const dialog_spec&, const std::function<void (const dialog_result&)>&) { return false; }
++void send_data_load (const dialog_result&, const std::string&) { }
++void set_save_target (int, const std::function<std::string ()>&) { }
+ void set_command_line (const std::string&) { }
+ bool has_selection () { return false; }
+ void copy_selection () { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 0341df1..ef8e26e 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -86,6 +86,11 @@ extern OCTAVE_API bool tracking ();   // a track_drag is under way
+ // true when handled.
+ extern OCTAVE_API void add_message_hook (const std::function<bool (int *)>& f);
+ 
++// A window of ours that a save box's icon can be dropped on (the Files
++// window): FOLDER gives the Unix folder the file goes in.
++extern OCTAVE_API void set_save_target (int handle,
++                                        const std::function<std::string ()>& folder);
++
+ // Work to do between commands (in read_line, after each event), where the
+ // interpreter may be called: draw figures, close figures.
+ extern OCTAVE_API void add_idle (const std::function<void ()>& f);
+@@ -247,6 +252,9 @@ struct dialog_spec
+   int file_mode = 0;
+   bool file_multiple = false;          // open: each file dropped is added
+   int filetype = 0xFFF;                // save: the icon's type
++  // save: a filetype for each list item; choosing an item changes the
++  // icon (a choice of format)
++  std::vector<int> list_filetypes;
+   std::string folder;                  // Unix path
+   std::vector<std::string> buttons;    // left to right
+   int default_button = 0;              // Return
+@@ -259,8 +267,22 @@ struct dialog_result
+   std::vector<std::string> fields;     // the fields' text (UTF-8)
+   std::vector<int> selected;           // list items chosen
+   std::vector<std::string> files;      // Unix paths (file_mode)
++  std::vector<int> save_ack;           // save: the DataSaveAck, when the
++                                       // icon was dragged somewhere
++  int filetype = 0xFFF;                // save: the icon's type at the end
+ };
+ 
++// After writing the file a save box asked for: if its icon was dragged to
++// a program (Draw, Paint, a Filer window), tell it the file is there
++// (Message_DataLoad), as the RISC OS data transfer protocol asks.
++extern OCTAVE_API void send_data_load (const dialog_result& r,
++                                       const std::string& unix_path);
++
++// show_dialog, with the whole result.
++extern OCTAVE_API bool show_dialog_result
++  (const dialog_spec& spec,
++   const std::function<void (const dialog_result&)>& done);
++
+ // Show a box and wait for an answer, polling the Wimp meanwhile (other
+ // windows keep working).  Quitting Octave cancels it.  Returns button -1
+ // if the Wimp isn't running.
+diff --git a/scripts/image/imformats.m b/scripts/image/imformats.m
+index ef472aa..0cf28e5 100644
+--- a/scripts/image/imformats.m
++++ b/scripts/image/imformats.m
+@@ -217,7 +217,7 @@ function rformats = default_formats ()
+                          "alpha", false,
+                          "description", "Graphics Interchange Format (first frame)",
+                          "multipage", false);
+-    formats(end+1) = struct ("coder", "SPRITE", "ext", {{"spr", "ff9"}},
++    formats(end+1) = struct ("coder", "SPRITE", "ext", {{"spr", "sprite", "ff9"}},
+                          "isa", @(x) false,
+                          "info", @(x) error ("imfinfo: can't read sprites yet"),
+                          "read", @(x) error ("imread: can't read sprites yet"),
+diff --git a/scripts/image/private/__riscos_imwrite__.m b/scripts/image/private/__riscos_imwrite__.m
+index 448d867..769fb23 100644
+--- a/scripts/image/private/__riscos_imwrite__.m
++++ b/scripts/image/private/__riscos_imwrite__.m
+@@ -62,6 +62,7 @@ function __riscos_imwrite__ (img, varargin)
+       __riscos_stb_write__ (img, "bmp", 75, filename);
+     case {"spr", "sprite", "ff9"}
+       [~, name] = fileparts (filename);
++      name = regexprep (name, ',[0-9a-fA-F]{3}$', '');  # a ,xxx type suffix
+       __riscos_sprite_write__ (img, filename, lower (name(1:min (end, 12))));
+     otherwise
+       error ("imwrite: can't write %s files on RISC OS yet (PNG, JPEG, BMP and sprites only)", ext);
+diff --git a/scripts/plot/util/private/__opengl_print__.m b/scripts/plot/util/private/__opengl_print__.m
+index 3e29bfb..9c38368 100644
+--- a/scripts/plot/util/private/__opengl_print__.m
++++ b/scripts/plot/util/private/__opengl_print__.m
+@@ -56,14 +56,22 @@ function opts = __opengl_print__ (opts)
+         dev = "svg";
+       case "tikz"
+         dev = "pgf";
++      case "aff"
++        dev = "draw";
+       otherwise
+         error (sprintf ("print:no%soutput", opts.devopt),
+-               "print: %s output is not available on RISC OS; use -dpdf, -deps, -dsvg or a raster format such as -dpng",
++               "print: %s output is not available on RISC OS; use -dpdf, -deps, -dsvg, -ddraw or a raster format such as -dpng or -dsprite",
+                upper (opts.devopt));
+     endswitch
+     opts.pipeline = {sprintf('cat > "%s"', opts.name)};
+     __check_rendering_capability__ ("print", opts.figure);
+     drawnow (dev, ["| " opts.pipeline{1}]);
++    ## Give the file its RISC OS type (Draw &AFF, PDF &ADF, ...).
++    types = struct ("draw", 0xAFF, "pdf", 0xADF, "eps", 0xFF5, "ps", 0xFF5,
++                    "svg", 0xAAD, "pgf", 0xFFF);
++    if (exist ("__riscos_set_filetype__") == 5 && isfield (types, dev))
++      __riscos_set_filetype__ (opts.name, types.(dev));
++    endif
+     return;
+   endif
+ 
+diff --git a/scripts/plot/util/private/__print_parse_opts__.m b/scripts/plot/util/private/__print_parse_opts__.m
+index 51e14c7..feabec8 100644
+--- a/scripts/plot/util/private/__print_parse_opts__.m
++++ b/scripts/plot/util/private/__print_parse_opts__.m
+@@ -303,6 +303,12 @@ function arg_st = __print_parse_opts__ (varargin)
+     arg_st.devopt = "emf";
+   elseif (strcmp (arg_st.devopt, "jpg"))
+     arg_st.devopt = "jpeg";
++  elseif (any (strcmp (arg_st.devopt, {"draw", "drawfile"})))
++    ## RISC OS Draw file (gl2ps)
++    arg_st.devopt = "aff";
++  elseif (strcmp (arg_st.devopt, "sprite"))
++    ## RISC OS sprite (raster, through imwrite)
++    arg_st.devopt = "spr";
+   elseif (strcmp (arg_st.devopt, "tif"))
+     arg_st.devopt = "tiff";
+   elseif (strcmp (arg_st.devopt, "pdfcrop"))
+@@ -322,7 +328,7 @@ function arg_st = __print_parse_opts__ (varargin)
+               "pdfcairolatex", "pdfcairolatexstandalone", ...
+               "epscairolatex", "epscairolatexstandalone", "pstricks", ...
+               "epswrite", "eps2write", "pswrite", "ps2write", "pdfwrite", ...
+-              "canvas", "cgm", "latex", "eepic"}, gl_devlist];
++              "canvas", "cgm", "latex", "eepic", "aff"}, gl_devlist];
+ 
+   persistent suffixes = [{"ai", "cdr", "txt", "fig", "png", "jpg", ...
+               "gif", "pbm", "pbm", "dxf", "mf", ...
+@@ -337,7 +343,7 @@ function arg_st = __print_parse_opts__ (varargin)
+               "tex", "tex", ...
+               "tex", "tex", "tex", ...
+               "eps", "eps", "ps", "ps", "pdf", ...
+-              "js", "cgm", "tex", "tex"}, gl_devlist];
++              "js", "cgm", "tex", "tex", "aff"}, gl_devlist];
+ 
+   if (isfigure (arg_st.figure))
+     __graphics_toolkit__ = get (arg_st.figure, "__graphics_toolkit__");
+-- 
+2.43.0
+

@@ -57,8 +57,8 @@ a { color:#1a6a7a; }
 <div>
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
-<p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 24 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos3</span>
+<p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos5</span>
 </div>
 </header>
 <main>
@@ -76,9 +76,9 @@ a { color:#1a6a7a; }
 <li><a href="#part4">Part IV: More Worked Examples</a>
 <ul><li><a href="#ch14">14. Two datasets: temperature and carbon dioxide</a></li><li><a href="#ch15">15. Complex numbers</a></li><li><a href="#ch16">16. Signals and systems</a></li></ul></li>
 <li><a href="#part5">Part V: Going Further</a>
-<ul><li><a href="#ch17">17. Figures in depth</a></li><li><a href="#ch18">18. Dialogue boxes and controls in figures</a></li><li><a href="#ch19">19. Finding mistakes: the debugger and the variable editor</a></li><li><a href="#ch20">20. Getting help</a></li><li><a href="#ch21">21. Speed, and what isn't there yet</a></li></ul></li>
+<ul><li><a href="#ch17">17. Figures in depth</a></li><li><a href="#ch18">18. Dialogue boxes and controls in figures</a></li><li><a href="#ch19">19. Finding mistakes: the debugger and the variable editor</a></li><li><a href="#ch20">20. Add-on packages: Octave Forge</a></li><li><a href="#ch21">21. Getting help</a></li><li><a href="#ch22">22. Speed, and what isn't there yet</a></li></ul></li>
 <li><a href="#part6">Part VI: The Part of Tens</a>
-<ul><li><a href="#ch22">22. Ten keys and clicks to learn first</a></li><li><a href="#ch23">23. Ten problems and what to do about them</a></li><li><a href="#ch24">24. Ten things for experienced users</a></li></ul></li>
+<ul><li><a href="#ch23">23. Ten keys and clicks to learn first</a></li><li><a href="#ch24">24. Ten problems and what to do about them</a></li><li><a href="#ch25">25. Ten things for experienced users</a></li></ul></li>
 <li><a href="#appA">Appendix: menus, buttons and keys</a></li>
 <li><a href="#credits">Data credits and licences</a></li>
 </ul>
@@ -92,7 +92,7 @@ a { color:#1a6a7a; }
 
 <h4>About this guide</h4>
 <p>The guide comes with Octave: choose <b>User guide</b> from the menu on Octave's icon bar icon, and it opens in your web browser (NetSurf, for example). The file itself is <code>!Octave.Guide.index/html</code>.</p>
-<p>You don't need to read it in order. If you're new to Octave, read <a href="#part1">Part I</a>, then follow the study in <a href="#part3">Part III</a> with the <b>Try it</b> boxes: by the end of <a href="#ch13">Chapter 13</a> you'll have analysed sixty-eight years of carbon dioxide measurements and made a report of it. <a href="#part4">Part IV</a> then brings in a second dataset, global temperatures, and has two scripts for the mathematically minded: complex numbers, and signals and filters. If you already know Octave, <a href="#ch3">Chapter 3</a> and <a href="#ch24">Chapter 24</a> show what's different on RISC OS.</p>
+<p>You don't need to read it in order. If you're new to Octave, read <a href="#part1">Part I</a>, then follow the study in <a href="#part3">Part III</a> with the <b>Try it</b> boxes: by the end of <a href="#ch13">Chapter 13</a> you'll have analysed sixty-eight years of carbon dioxide measurements and made a report of it. <a href="#part4">Part IV</a> then brings in a second dataset, global temperatures, and has two scripts for the mathematically minded: complex numbers, and signals and filters. If you already know Octave, <a href="#ch3">Chapter 3</a> and <a href="#ch25">Chapter 25</a> show what's different on RISC OS.</p>
 <p>The pictures are screenshots of Octave running on RISC OS 5, with real data: the monthly carbon dioxide record from the Mauna Loa Observatory in Hawaii and NASA's global temperature record (see <a href="#credits">Data credits</a>).</p>
 
 <h4>This is a test version</h4>
@@ -126,7 +126,7 @@ a { color:#1a6a7a; }
 <li>A desktop front end: a console window to type in, a <b>Files</b> window that works like the Filer, <b>Workspace</b> and <b>History</b> windows, a <b>Help</b> window, and toolbars for the things you use most.</li>
 <li>The <b>Study</b> window: a data-analysis study built from menus, recorded as a script, run again with <b>Run all</b>, and published as a web page with <b>Report</b>.</li>
 <li>Figures in their own windows, drawn with RISC3D, that you can rotate, zoom and pan with the mouse.</li>
-<li>Your usual RISC OS tools: scripts open in StrongED or Edit, copy and paste go through the RISC OS clipboard, and files drag in and out of Filer windows.</li>
+<li>Your usual RISC OS tools: scripts open in StrongED (with colouring for Octave) or Edit, figures save as Draw files and sprites, copy and paste go through the RISC OS clipboard, and files drag in and out of Filer windows.</li>
 </ul>
 
 <h4>What you need</h4>
@@ -146,8 +146,9 @@ a { color:#1a6a7a; }
 <h4>Installing</h4>
 <ol class="steps">
 <li>Install !SharedLibs and !MesaLibs with PackMan, if you haven't already.</li>
-<li>Unzip <code>Octave.zip</code> and copy <b>!Octave</b> to where you keep your applications, for example <code>$.Apps.Maths</code>.</li>
+<li>Unzip the zip and copy the <b>Octave</b> folder (it holds <b>!Octave</b> and <b>Forge</b>, the add-on packages) to where you keep your applications, for example <code>$.Apps.Maths</code>. Keep the two together (<a href="#ch20">Chapter 20</a>).</li>
 </ol>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>If you use StrongED, the first time Octave starts it copies its colouring mode for Octave scripts into StrongED's choices (<code>Modes.Octave</code> in StrongED's user choices). It never replaces a mode that's already there, so to go back to Octave's own colours after changing them, delete that folder and start Octave again (<a href="#ch6">Chapter 6</a>).</div>
 <h4>Starting</h4>
 <p>Double-click <b>!Octave</b>. It takes a little while to load (it's a big program: about two minutes the first time on a slow machine). Its icon appears on the icon bar, and three windows open: <b>Files</b> at the top left, the <b>console</b> under it, and the <b>Study</b> window on the right.</p>
 <figure><img src="images/start-screen.png" alt="Octave's windows when it starts"><figcaption>Octave when it starts: the Files window, the console with its toolbar, and the Study window.</figcaption></figure>
@@ -161,6 +162,7 @@ a { color:#1a6a7a; }
 <tr><td>Files</td><td>Opens the Files window (<a href="#ch5">Chapter 5</a>).</td></tr>
 <tr><td>Study</td><td>Opens the Study window (<a href="#part3">Part III</a>).</td></tr>
 <tr><td>Debug</td><td>Opens the Debug window (<a href="#ch19">Chapter 19</a>).</td></tr>
+<tr><td>Side by side</td><td>Arranges the windows so you see your script, the figures, the console and the Workspace together (<a href="#ch6">Chapter 6</a>).</td></tr>
 <tr><td>User guide</td><td>This guide, in your web browser.</td></tr>
 <tr><td>Clear</td><td>Clears the console.</td></tr>
 <tr><td>Quit</td><td>Leaves Octave, closing its figures.</td></tr>
@@ -178,7 +180,7 @@ a { color:#1a6a7a; }
 <tr><td>Workspace</td><td>Opens the Workspace window.</td></tr>
 <tr><td>History</td><td>Opens the Command History window.</td></tr>
 <tr><td>Study</td><td>Opens the Study window.</td></tr>
-<tr><td>Help</td><td>Opens the Help window (<a href="#ch20">Chapter 20</a>).</td></tr>
+<tr><td>Help</td><td>Opens the Help window (<a href="#ch21">Chapter 21</a>).</td></tr>
 <tr><td>Clear</td><td>Clears the console.</td></tr>
 <tr><td>Stop</td><td>Stops a command that's taking too long, like <kbd>Escape</kbd>.</td></tr>
 <tr><td>Parent</td><td>Moves the current folder up one level.</td></tr>
@@ -228,11 +230,30 @@ octave:3&gt; plot (x, sin (x))</pre>
 <h3 class="chapter" id="ch6"><span>6</span> Scripts</h3>
 <p>A <b>script</b> is a text file of commands, with a name ending in <code>.m</code> (<code>/m</code> on RISC OS). Running it runs the commands in order.</p>
 <ul>
-<li><b>New</b> on the console toolbar makes an empty script and opens it in StrongED or Edit. Type commands, save.</li>
+<li><b>New</b> on the console toolbar makes an empty script and opens it in your text editor: StrongED if it has been seen, otherwise Edit. Type commands, save.</li>
 <li>Run it by typing its name (without <code>.m</code>) in the console, choosing <b>Run script</b> from the console's menu, or dragging it from the Filer onto the console.</li>
 <li>Double-click a script in the Files window to edit it again.</li>
 </ul>
 <div class="box tip"><b class="label">TIP</b>Lines starting with <code>%%</code> divide a script into <b>sections</b> with headings. A study's script is made of them (<a href="#ch12">Chapter 12</a>), and a report shows each section under its heading.</div>
+<h4>Scripts in StrongED</h4>
+<p><code>edit name</code>, <b>New</b> and a double-click in the Files window all open scripts in <b>StrongED</b> when the Filer has seen it, even if another editor was started later. Without StrongED they open in Edit.</p>
+<p>Octave comes with a StrongED <b>mode</b> for its scripts, called Octave. When Octave starts, it copies the mode into StrongED's own choices if it isn't there yet, so files ending <code>/m</code> open with it from then on. If StrongED was already running, quit it and load it again to pick up the new mode. The mode is in <code>!Octave.StrongED.Octave</code> if you want to copy it by hand.</p>
+<figure><img src="images/stronged-colours.png" alt="A script in StrongED with the Octave mode"><figcaption>A script in StrongED with the Octave mode.</figcaption></figure>
+<table>
+<tr><th>Colour</th><th>For</th></tr>
+<tr><td>Red</td><td>Keywords: <code>if</code>, <code>for</code>, <code>function</code>, <code>end</code>, <code>classdef</code> and the like.</td></tr>
+<tr><td>Dark blue</td><td>Functions: Octave's common functions, and any name followed by a bracket.</td></tr>
+<tr><td>Orange</td><td>Constants: <code>pi</code>, <code>e</code>, <code>Inf</code>, <code>NaN</code>, <code>eps</code>, <code>true</code>, <code>false</code>, <code>nargin</code> and others.</td></tr>
+<tr><td>Green</td><td>Strings, in single or double quotes.</td></tr>
+<tr><td>Grey</td><td>Comments, after <code>%</code> or <code>#</code>.</td></tr>
+<tr><td>Black</td><td>Everything else: variables, numbers and operators.</td></tr>
+</table>
+<p>The mode also indents the line after <code>if</code>, <code>for</code>, <code>function</code> and so on, and puts <code>end</code>, <code>else</code> and the rest back in line. Press <b>F2</b> (or click the list button on StrongED's toolbar) for a list of the functions in the file; click one to go to it.</p>
+<div class="box tip"><b class="label">TIP</b>The colours are StrongED choices of the Octave mode, so you can change them in StrongED's own Colours choices for the mode if you prefer others.</div>
+<h4>Side by side</h4>
+<p>Choose <b>Side by side</b> from Octave's icon bar menu to see your script and its results at once. The script you last opened for editing goes on the left, in its editor window, taking 40% of the screen. Figures go top right, with the current figure in front and the others stepped behind it. The console and the Workspace go below them, so you see each new variable as your script makes it.</p>
+<figure><img src="images/side-by-side.png" alt="Side by side: the script in StrongED, a figure, the console and the Workspace"><figcaption>Side by side: <code>xmastree.m</code> (in Examples) in StrongED, the figure it draws, the console and the Workspace.</figcaption></figure>
+<div class="box rem"><b class="label">REMEMBER</b>If you haven't opened a script for editing yet, Side by side puts whichever editor window has the caret on the left, so click in your script first. With no script and no caret, it says so in the console and arranges the rest.</div>
 
 <!-- ======================================================================= -->
 <h2 class="part" id="part3">Part III: A Study from Start to Finish<small>Sixty-eight years of carbon dioxide, without typing a command</small></h2>
@@ -493,8 +514,21 @@ octave:3&gt; plot (x, sin (x))</pre>
 <tr><td>Drag the bottom right-hand corner</td><td>Makes the figure bigger or smaller.</td></tr>
 </table>
 <figure><img src="images/surf-rotate.png" alt="Rotating a surface"><figcaption><code>surf (peaks (40))</code>, being turned round with Rotate on.</figcaption></figure>
-<p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was drawn. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Save as</b> on the figure's menu lets you name it; a name ending <code>.jpg</code> saves a JPEG, and anything else a PNG. <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
+<p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was drawn. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
+<h4>Saving a figure: Draw, Sprite and the rest</h4>
+<p>Choose <b>Save as...</b> from the figure's menu for a RISC OS save box. Pick a format from the list, and the file icon changes to match; then drag the icon to a Filer window, onto Octave's Files window, or straight into a program that's running (drop a Draw file into a Draw window, or a sprite into Paint), or type a name and click <b>Save</b>. The box remembers the format you used last.</p>
+<figure><img src="images/save-box.png" alt="The figure's save box"><figcaption>Save as... with Draw file chosen. Drag the icon where you want the file.</figcaption></figure>
+<table>
+<tr><th>Format</th><th>What you get</th></tr>
+<tr><td>Draw file</td><td>Lines, surfaces and text as Draw objects, in RISC OS fonts (Homerton, Trinity, Corpus): load it into Draw to change a colour, move a label or add notes, and it prints sharp at any size. Pictures (<code>image</code>, <code>imagesc</code>) come as sprites inside it.</td></tr>
+<tr><td>Sprite</td><td>The figure as it looks on screen, for Paint, or as a picture in a document.</td></tr>
+<tr><td>PNG, JPEG</td><td>Pictures for the web and other computers.</td></tr>
+<tr><td>PDF, SVG, EPS</td><td>Vector files for documents and other systems (see below).</td></tr>
+</table>
+<div class="box tip"><b class="label">TIP</b>The same formats work from scripts: <code>print -ddraw trend</code> writes a Draw file, <code>print -dsprite trend</code> a sprite. Each file gets its RISC OS type.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>Draw has no transparency and no colour gradients, so a see-through colour is mixed with the background, and a smoothly shaded surface is cut into small flat-coloured triangles. Text is placed where Octave puts it; RISC OS fonts are a little wider or narrower than Octave's own, so a long label can end a touch earlier or later than on screen.</div>
 <p>For a picture that stays sharp at any size, in a document or for printing, save the figure as a vector file with <code>print</code> or <code>saveas</code>: <code>print -dpdf trend.pdf</code>, <code>print -dsvg trend.svg</code>, <code>print -depsc trend.eps</code>, or <code>saveas (gcf, "trend.pdf")</code>. PostScript (<code>-dps</code>) and TikZ for LaTeX (<code>-dtikz</code>) work too. The file gets its RISC OS type, so a PDF opens in your PDF viewer and an SVG in a browser or a drawing program that reads SVG.</p>
+<div class="box try"><b class="label">TRY IT</b><code>xmastree.m</code> in <code>!Octave.Examples</code> builds a 3-D Christmas tree from formulae: a cone with a wavy edge (<code>surf</code>), a cylinder for the trunk, a spiral of tinsel (<code>plot3</code>), coloured lights (<code>scatter3</code>), a star (<code>fill3</code>) and falling snow. Make the Examples folder the current folder, type <code>edit xmastree.m</code> to see how it's done, then <code>xmastree</code>. Choose <b>Rotate</b> and turn the tree round, then choose <b>Side by side</b> from the icon bar menu to see the script and the tree together (<a href="#ch6">Chapter 6</a>).</div>
 <div class="box tip"><b class="label">TIP</b>PDF and EPS keep the lines and text as they are, but a surface is made of many small shaded triangles; some PDF viewers draw hairline gaps between them. SVG usually looks best for 3-D plots.</div>
 
 <h3 class="chapter" id="ch18"><span>18</span> Dialogue boxes and controls in figures</h3>
@@ -564,12 +598,37 @@ uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
 <figure><img src="images/var-editor.png" alt="The variable editor"><figcaption><code>openvar M</code> on <code>M = magic (4)</code>, after typing 99 into row 2, column 3.</figcaption></figure>
 <p>The editor also works while the debugger has stopped a function, on that function's variables.</p>
 
-<h3 class="chapter" id="ch20"><span>20</span> Getting help</h3>
+<h3 class="chapter" id="ch20"><span>20</span> Add-on packages: Octave Forge</h3>
+<p>Octave Forge packages add whole toolboxes to Octave, much as MATLAB's toolboxes do. Eight come with Octave for RISC OS, in the <b>Forge</b> folder beside <b>!Octave</b>:</p>
+<table>
+<tr><th>Package</th><th>What it adds</th></tr>
+<tr><td>control</td><td>Control systems: transfer functions (<code>tf</code>), state space (<code>ss</code>), <code>bode</code>, <code>step</code>, <code>lqr</code> and the SLICOT routines behind them.</td></tr>
+<tr><td>signal</td><td>Signal processing: <code>butter</code>, <code>filtfilt</code>, <code>fir1</code>, <code>pwelch</code>, <code>upfirdn</code>, windows and more. It loads control too.</td></tr>
+<tr><td>statistics</td><td>Distributions, fitting (<code>normfit</code>), tests, classification (<code>fitcknn</code>, support vector machines).</td></tr>
+<tr><td>optim</td><td>Optimisation: <code>lsqnonlin</code>, <code>lsqcurvefit</code>, <code>fminsearch</code> options and friends.</td></tr>
+<tr><td>image</td><td>Image processing: <code>imerode</code>, <code>bwlabel</code>, <code>imfilter</code>, <code>regionprops</code> and more.</td></tr>
+<tr><td>io</td><td>Spreadsheet and text file reading and writing helpers (<code>csv2cell</code>, <code>xlsread</code> for some files).</td></tr>
+<tr><td>struct</td><td>Helpers for structures (<code>fields2cell</code>, <code>structcat</code>).</td></tr>
+<tr><td>datatypes</td><td><code>table</code>, <code>datetime</code>, <code>duration</code>, <code>categorical</code> and <code>string</code> arrays, as in MATLAB.</td></tr>
+</table>
+<h4>Using a package</h4>
+<p>A package's functions are there once you've loaded it. Type <code>pkg list</code> to see what's in the Forge folder, then, for example:</p>
+<pre>pkg load signal
+[b, a] = butter (4, 0.2);
+y = filtfilt (b, a, x);</pre>
+<p><code>pkg load</code> lasts until you quit. Put the <code>pkg load</code> lines at the top of a script that needs them, so the script works next time too. <code>pkg unload signal</code> takes the package's functions away again, and <code>pkg describe signal</code> says what it is.</p>
+<div class="box tip"><b class="label">TIP</b>The first <code>pkg load</code> of a big package (control, statistics, image) takes a few seconds while Octave reads its compiled functions. Loading it again later in the same session is quick.</div>
+<h4>The Octave folder</h4>
+<p>The zip holds a folder called <b>Octave</b>, with <b>!Octave</b> and <b>Forge</b> inside it. Keep the two together: Octave finds the packages in the Forge folder beside it. Move or copy the whole Octave folder wherever you like. Each package is a folder in Forge with its function files, a <b>packinfo</b> folder (its description and licence) and <b>ForgeCode</b>, its compiled functions.</p>
+<div class="box warn"><b class="label">WARNING</b>A package's ForgeCode is made for one version of Octave. Packages from another port, or for another Octave version, won't load: Octave says the package "was built for another Octave". A package with only function files (no ForgeCode) works with any version.</div>
+<div class="box try"><b class="label">TRY IT</b>Type <code>pkg load datatypes</code>, then <code>t = table ([1;2;3], ["a";"b";"c"])</code> and <code>datetime ("now")</code>.</div>
+
+<h3 class="chapter" id="ch21"><span>21</span> Getting help</h3>
 <p>Every Octave function has help. Type <code>doc</code> and a function's name (<code>doc polyfit</code>), or choose <b>Documentation</b> on the console's menu, and it opens in the Help window. Its menu has <b>See also</b>, the related functions, and <b>Online manual</b>, the whole Octave manual in your web browser. <code>help polyfit</code> shows the same text in the console.</p>
 <figure><img src="images/help-window.png" alt="The Help window"><figcaption>The Help window showing polyfit.</figcaption></figure>
 <p>The Octave manual (<a href="https://docs.octave.org/v11.3.0/">docs.octave.org</a>) and the Octave community (<a href="https://octave.org/support">octave.org/support</a>) cover the language itself.</p>
 
-<h3 class="chapter" id="ch21"><span>21</span> Speed, and what isn't there yet</h3>
+<h3 class="chapter" id="ch22"><span>22</span> Speed, and what isn't there yet</h3>
 <h4>Speed</h4>
 <p>Octave works fastest on whole tables at once. <code>y = 2 * x</code> on a million numbers is quick; a loop doing one number at a time is slow, as it is on every computer. Matrix work (multiplying, solving, eigenvalues) uses OpenBLAS, and the other cores of the processor when MWC is installed. To run on one core only, <code>*Set Octave$NoMWC 1</code> before starting Octave.</p>
 <h4>Sparse matrices and stiff equations</h4>
@@ -584,7 +643,7 @@ uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
 <!-- ======================================================================= -->
 <h2 class="part" id="part6">Part VI: The Part of Tens</h2>
 
-<h3 class="chapter" id="ch22"><span>22</span> Ten keys and clicks to learn first</h3>
+<h3 class="chapter" id="ch23"><span>23</span> Ten keys and clicks to learn first</h3>
 <ol>
 <li><kbd>&uarr;</kbd> in the console: the last command again.</li>
 <li><kbd>Escape</kbd>: clear the line, or stop what's running.</li>
@@ -598,7 +657,7 @@ uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
 <li><b>Run all</b>, then <b>Report</b>: the study, checked and published.</li>
 </ol>
 
-<h3 class="chapter" id="ch23"><span>23</span> Ten problems and what to do about them</h3>
+<h3 class="chapter" id="ch24"><span>24</span> Ten problems and what to do about them</h3>
 <table>
 <tr><th>Problem</th><th>What to do</th></tr>
 <tr><td>"!Octave needs !MesaLibs" when it starts</td><td>Install !MesaLibs from PackMan into <code>!Boot.Resources</code>.</td></tr>
@@ -610,20 +669,20 @@ uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
 <tr><td>An import has columns of text where you expected numbers</td><td>Something in that column isn't a number (a footnote, a unit). Tidy the file in a text editor and import it again, or use the column as it is.</td></tr>
 <tr><td>A plot is empty or squashed</td><td>Check the column marked X axis; choose another with <b>Use as X axis</b>. Click <b>Reset view</b> after zooming.</td></tr>
 <tr><td>Report says "The report wasn't made"</td><td>A step fails when the study runs from the start. Click <b>Run all</b> to see which, and fix or delete it.</td></tr>
-<tr><td>User guide or a report doesn't open</td><td>No web browser has been seen by the Filer. Open NetSurf's directory, or double-click the HTML file yourself.</td></tr>
+<tr><td>User guide or a report doesn't open; scripts open in Edit, or in StrongED without colours</td><td>The Filer hasn't seen the program: open the directory holding NetSurf or StrongED. If StrongED was already running when Octave first copied its mode, quit StrongED and load it again (<a href="#ch6">Chapter 6</a>).</td></tr>
 </table>
 
-<h3 class="chapter" id="ch24"><span>24</span> Ten things for experienced users</h3>
+<h3 class="chapter" id="ch25"><span>25</span> Ten things for experienced users</h3>
 <ol>
 <li>The study's script is plain Octave: <code>run CO2.m</code> and <code>publish CO2.m</code> work in Octave on any system that has the three helper functions below (copy them from <code>!Octave.share.octave.11/3/0.m.riscos</code>).</li>
 <li><code>study_import (file)</code> reads a delimited text table (or a <code>.mat</code> file) into a structure of columns; <code>study_summary (x)</code> prints the summary table; <code>study_spectrum (t, y, order)</code> the detrended amplitude spectrum and its strongest period. All three have <code>help</code> and tests.</li>
 <li>Any scalar structure whose fields are columns of the same length counts as a dataset in the Study window, however you made it.</li>
 <li>Steps run as typed commands: the console shows each one, and the History window keeps them.</li>
 <li>File names: Octave uses Unix paths (<code>/IXFS::ROL.$/riscos/HardDisc4/CO2/CO2.m</code>); the RISC OS form works in the folder box and the Study window's fields.</li>
-<li><code>edit name</code> opens a file in StrongED or Edit through the Filer; files are given type Text so the editor takes them.</li>
+<li><code>edit name</code> opens a file in StrongED if the Filer has seen it, otherwise in the editor that runs Text files; files are given type Text so the editor takes them.</li>
 <li><code>isguirunning</code> is true on the desktop, so scripts that check for a GUI behave as under Octave's Qt version.</li>
 <li><code>*Set Octave$WimpDebug 1</code> before starting logs every Wimp event to <code>&lt;Wimp$ScrapDir&gt;.OctaveDbg</code>, for bug reports.</li>
-<li><code>pkg install</code> works for Octave Forge packages written in Octave code, with !SparkFS for the archives; packages with compiled parts don't, yet.</li>
+<li>Eight Octave Forge packages with compiled parts come in the Forge folder (<a href="#ch20">Chapter 20</a>). <code>pkg install</code> works for packages written in Octave code, with !SparkFS for the archives; another package with compiled parts needs its ForgeCode built with the port's <code>forge</code> scripts (see the source on GitHub).</li>
 <li>The recent studies list is <code>&lt;Choices$Write&gt;.Octave.Studies</code>, one folder per line.</li>
 </ol>
 
@@ -657,7 +716,7 @@ uicontrol ("style", "slider", "min", 1, "max", 5, "value", 1, ...
 <h4>Dataset menu</h4>
 <p>Summary &middot; Plot all against <i>X</i> &middot; Keep rows where &#9656; &middot; New column &#9656; (<code>name = expression</code>) &middot; Rename &#9656; &middot; Delete.</p>
 <h4>Figure menu</h4>
-<p>Rotate &middot; Zoom &middot; Pan &middot; Reset view &middot; Grid &middot; Axes &middot; Title &#9656; &middot; X label &#9656; &middot; Y label &#9656; &middot; Legend &middot; Save as &#9656; (file name: .png or .jpg) &middot; Close.</p>
+<p>Rotate &middot; Zoom &middot; Pan &middot; Reset view &middot; Grid &middot; Axes &middot; Title &#9656; &middot; X label &#9656; &middot; Y label &#9656; &middot; Legend &middot; Save as... (a save box: PNG, JPEG, Sprite, Draw, PDF, SVG or EPS) &middot; Close.</p>
 <h4>Debug window toolbar</h4>
 <p>Step &middot; Step in &middot; Step out &middot; Continue &middot; Quit debug &middot; Edit &middot; a field for a function's name. Double-click a line to set or clear a breakpoint (<a href="#ch19">Chapter 19</a>).</p>
 <h4>Opening the debugger and variable editor</h4>

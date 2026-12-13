@@ -1,0 +1,50 @@
+## xmastree.m: a Christmas tree drawn from formulae.
+##   tree:    a cone, r = R (1 - z/H), with a wavy edge r * (1 + 0.08 sin 12θ)
+##   garland: a conical helix, θ = 2π k z/H, r = R (1 - z/H) + 0.05
+##   lights:  points on a second helix, coloured by hsv
+##   star:    a five-pointed star: r alternates 1, 0.4 at angles 2πk/10
+##   snow:    random points, falling as z = z0 - t (mod height)
+clf; hold on; axis equal off;
+set (gcf, "color", [0.02 0.03 0.12], "inverthardcopy", "off");
+
+H = 4; R = 1.5;
+[th, z] = meshgrid (linspace (0, 2*pi, 120), linspace (0, H, 60));
+r = R * (1 - z / H) .* (1 + 0.08 * sin (12 * th) .* (1 - z / H));
+surf (r .* cos (th), r .* sin (th), z + 0.6, "edgecolor", "none", ...
+      "facecolor", [0.05 0.45 0.15], "facelighting", "gouraud");
+
+## trunk: a cylinder
+[tx, ty, tz] = cylinder (0.25, 30);
+surf (tx, ty, 0.6 * tz, "edgecolor", "none", "facecolor", [0.4 0.25 0.1]);
+
+## garland: conical helix, 6 turns
+zg = linspace (0, H * 0.95, 800);
+tg = 2 * pi * 6 * zg / H;
+rg = R * (1 - zg / H) + 0.06;
+plot3 (rg .* cos (tg), rg .* sin (tg), zg + 0.6, "color", [0.95 0.8 0.2], ...
+       "linewidth", 2);
+
+## lights: points on a helix going the other way, rainbow colours
+n = 70;
+zl = linspace (0.1, H * 0.9, n);
+tl = -2 * pi * 9 * zl / H;
+rl = R * (1 - zl / H) + 0.08;
+scatter3 (rl .* cos (tl), rl .* sin (tl), zl + 0.6, 60, hsv (n), "filled");
+
+## star: r(θ) alternates between 1 and 0.4 five times round
+ts = linspace (0, 2*pi, 11);
+rs = 0.35 * repmat ([1 0.4], 1, 6)(1:11);
+fill3 (zeros (1, 11), rs .* cos (ts + pi/2), rs .* sin (ts + pi/2) + H + 0.65, ...
+       [1 0.85 0.1], "edgecolor", [1 1 0.6], "facelighting", "none");
+
+## snow
+rand ("seed", 25);
+m = 300;
+plot3 (3.4 * rand (1, m) - 1.7, 3.4 * rand (1, m) - 1.7, 5.3 * rand (1, m), "*", ...
+       "color", [0.9 0.9 1], "markersize", 3);
+
+light ("position", [3 -3 5]);
+view (-30, 12);
+axis tight;
+title ("Merry Christmas from Octave on RISC OS", "color", "w", "fontsize", 14);
+hold off;

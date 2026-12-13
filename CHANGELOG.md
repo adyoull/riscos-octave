@@ -1,9 +1,16 @@
 # Changes
 
-## Unreleased (next: 11.3.0-riscos4)
+## 11.3.0-riscos5 (13 December 2026)
 New:
+- **Side by side**, on the icon bar menu: your script in its editor down the left of the screen, the figures top right (the current one in front), and the console and Workspace below them, so you can see the code, its variables and its output together.
+- **`edit` opens StrongED** when the Filer has seen it, even if another editor was started later (`New` and the Files window too). If StrongED is already running, the file goes to it rather than starting a second copy.
+- **Draw and Sprite export.** Save as... on a figure's menu is now a RISC OS save box: choose Draw file, Sprite, PNG, JPEG, PDF, SVG or EPS, then drag the icon to a Filer window, onto Octave's Files window, or straight into Draw or Paint. A Draw file keeps lines, surfaces and text (in RISC OS fonts) as Draw objects you can edit. `print -ddraw` and `print -dsprite` do the same from scripts. Draw files come from a new RISC OS Draw back end in gl2ps.
+- **A StrongED mode for Octave scripts**, in `!Octave.StrongED.Octave`: keywords, functions, constants, strings and comments in their own colours, indenting, and a list of the functions in a file (F2). The first time Octave starts it copies the mode into StrongED's user modes, if it isn't already there.
 - **Octave Forge packages**, compiled code included: control 4.3.0 (with SLICOT), signal 1.4.9, statistics 2.1.4, optim 1.6.3, image 2.20.2, io 2.7.2, struct 1.0.18 and datatypes 1.6.3. They live in a `Forge` folder beside `!Octave` (both in a folder called `Octave`); `pkg list` finds them with no install step, and `pkg load` loads a package's compiled functions with Octave's own loader (no `dlopen`). Packages are stamped with the Octave API version, so they work with every build of the same Octave version. `pkg unload` removes a package's functions.
 - **`jsonencode` and `jsondecode`**, through RapidJSON.
+- The zip now holds a folder called `Octave`, with `!Octave` and `Forge` side by side. Keep them together.
+- User guide: a new chapter on the packages (chapter 20), and sections on StrongED and Side by side (chapter 6).
+- A seasonal example, `xmastree.m`: a Christmas tree drawn from formulae (a cone with a wavy edge, a helix of tinsel, lights on a second helix, a polar star and snow).
 - datatypes' `datetime` takes the time zone from `Octave$TimeZone`, else from the RISC OS territory (Europe/London for the UK).
 
 ## 11.3.0-riscos3 (12 December 2026)

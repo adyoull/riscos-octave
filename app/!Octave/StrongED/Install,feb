@@ -1,0 +1,10 @@
+| !Octave.StrongED.Install: puts Octave's StrongED mode in StrongED's
+| user modes, once, if StrongED has been seen and the mode isn't there.
+| (No early Obey: a bare Obey would end !Run too.)
+Set Octave$SEDMode 0
+If "<StrongED_Write$Path>" = "" Then Set Octave$SEDMode 2
+If Octave$SEDMode = 0 Then IfThere StrongED_Write:Modes.Octave Then Set Octave$SEDMode 2
+If Octave$SEDMode = 0 Then IfThere StrongED_Write:Modes Then Set Octave$SEDMode 1
+If Octave$SEDMode = 0 Then CDir StrongED_Write:Modes
+If Octave$SEDMode < 2 Then Copy <Obey$Dir>.Octave StrongED_Write:Modes.Octave R~C~V~PF
+Unset Octave$SEDMode

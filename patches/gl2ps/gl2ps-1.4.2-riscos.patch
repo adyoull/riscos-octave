@@ -65,3 +65,666 @@
        gl2psAddPolyPrimitive(GL2PS_LINE, 2, vertices, 0, 0.0, 0.0,
                              pattern, factor, lwidth, lcap, ljoin, 0);
        break;
+@@ -5825,6 +5851,642 @@
+ 
+ /*********************************************************************
+  *
++ * RISC OS Draw routines (filetype &AFF), added for Octave on RISC OS
++ *
++ * Draw units are 1/640 point, y up, as gl2ps's own coordinates (one
++ * unit a point).  The whole file is built in memory, because its header
++ * holds the bounding box of everything and the font table (object 0)
++ * must come before the text that uses it.
++ *
++ *  - triangles: filled path objects (smooth ones subdivided, as SVG);
++ *  - lines: joined into one path object while they continue, with the
++ *    width, caps, joins and dash pattern;
++ *  - points: filled circles;
++ *  - text: Draw text objects in RISC OS outline fonts (Homerton,
++ *    Trinity, Corpus, Sidney), transformed text when rotated, placed by
++ *    the bottom left corner gl2psTextOptColorBL gives;
++ *  - pictures: 32 bpp sprite objects (Draw scales a sprite to its box).
++ *
++ * Draw has no transparency: colours with alpha are mixed with the
++ * background.
++ *
++ *********************************************************************/
++
++#define GL2PS_DRAW_UNIT 640.0F
++
++typedef struct {
++  unsigned char *buf;
++  size_t len, cap;
++} GL2PSdrawbuf;
++
++static GL2PSdrawbuf gl2psDrawBody;     /* objects after the font table */
++static int gl2psDrawBox[4];            /* bbox of all objects so far */
++static int gl2psDrawHaveBox;
++static char gl2psDrawFonts[16][32];    /* font names, numbers 1.. */
++static int gl2psDrawNFonts;
++
++/* the path being joined from line segments */
++static GL2PSdrawbuf gl2psDrawLine;
++static int gl2psDrawLineBox[4];
++static int gl2psDrawLineOpen;
++static unsigned int gl2psDrawLineColour;
++static int gl2psDrawLineWidth, gl2psDrawLineStyle;
++static int gl2psDrawLineDash[12], gl2psDrawLineNDash;
++
++static void gl2psDrawPut(GL2PSdrawbuf *b, const void *p, size_t n)
++{
++  if(b->len + n > b->cap){
++    size_t c = b->cap ? b->cap * 2 : 65536;
++    while(c < b->len + n) c *= 2;
++    b->buf = (unsigned char*)gl2psRealloc(b->buf, c);
++    b->cap = c;
++  }
++  memcpy(b->buf + b->len, p, n);
++  b->len += n;
++}
++
++static void gl2psDrawWord(GL2PSdrawbuf *b, unsigned int w)
++{
++  unsigned char c[4];
++  c[0] = (unsigned char)(w & 0xff);
++  c[1] = (unsigned char)((w >> 8) & 0xff);
++  c[2] = (unsigned char)((w >> 16) & 0xff);
++  c[3] = (unsigned char)((w >> 24) & 0xff);
++  gl2psDrawPut(b, c, 4);
++}
++
++static void gl2psDrawSetWord(GL2PSdrawbuf *b, size_t at, unsigned int w)
++{
++  b->buf[at] = (unsigned char)(w & 0xff);
++  b->buf[at + 1] = (unsigned char)((w >> 8) & 0xff);
++  b->buf[at + 2] = (unsigned char)((w >> 16) & 0xff);
++  b->buf[at + 3] = (unsigned char)((w >> 24) & 0xff);
++}
++
++static int gl2psDrawU(GLfloat v)
++{
++  double d = (double)v * GL2PS_DRAW_UNIT;
++  return (int)(d < 0 ? d - 0.5 : d + 0.5);
++}
++
++static void gl2psDrawBoxAdd(int box[4], int *have, int x, int y)
++{
++  if(!*have){
++    box[0] = box[2] = x;
++    box[1] = box[3] = y;
++    *have = 1;
++    return;
++  }
++  if(x < box[0]) box[0] = x;
++  if(y < box[1]) box[1] = y;
++  if(x > box[2]) box[2] = x;
++  if(y > box[3]) box[3] = y;
++}
++
++/* A colour as Draw keeps it, &BBGGRR00, mixed with the background if
++   it isn't opaque. */
++static unsigned int gl2psDrawColour(const GLfloat rgba[4])
++{
++  int k, c[3];
++  GLfloat a = rgba[3];
++  for(k = 0; k < 3; k++){
++    GLfloat v = rgba[k];
++    if(a >= 0.0F && a < 1.0F)
++      v = a * v + (1.0F - a) * gl2ps->bgcolor[k];
++    c[k] = (int)(255.0F * v + 0.5F);
++    if(c[k] < 0) c[k] = 0;
++    if(c[k] > 255) c[k] = 255;
++  }
++  return ((unsigned int)c[2] << 24) | ((unsigned int)c[1] << 16)
++    | ((unsigned int)c[0] << 8);
++}
++
++/* Start an object: type, size and bbox are filled in by gl2psDrawEnd. */
++static size_t gl2psDrawBegin(int type)
++{
++  size_t at = gl2psDrawBody.len;
++  int k;
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)type);
++  for(k = 0; k < 5; k++)
++    gl2psDrawWord(&gl2psDrawBody, 0);
++  return at;
++}
++
++static void gl2psDrawEnd(size_t at, const int box[4])
++{
++  int k;
++  while(gl2psDrawBody.len & 3){
++    unsigned char z = 0;
++    gl2psDrawPut(&gl2psDrawBody, &z, 1);
++  }
++  gl2psDrawSetWord(&gl2psDrawBody, at + 4,
++                   (unsigned int)(gl2psDrawBody.len - at));
++  for(k = 0; k < 4; k++)
++    gl2psDrawSetWord(&gl2psDrawBody, at + 8 + 4 * k, (unsigned int)box[k]);
++  gl2psDrawBoxAdd(gl2psDrawBox, &gl2psDrawHaveBox, box[0], box[1]);
++  gl2psDrawBoxAdd(gl2psDrawBox, &gl2psDrawHaveBox, box[2], box[3]);
++}
++
++/* A filled polygon (no outline). */
++static void gl2psDrawPolygon(int n, GLfloat (*xy)[3], unsigned int colour)
++{
++  int i, box[4], have = 0;
++  size_t at;
++  if(n < 3) return;
++  at = gl2psDrawBegin(2);
++  gl2psDrawWord(&gl2psDrawBody, colour);      /* fill */
++  gl2psDrawWord(&gl2psDrawBody, 0xffffffffU); /* no outline */
++  gl2psDrawWord(&gl2psDrawBody, 0);           /* width */
++  gl2psDrawWord(&gl2psDrawBody, 0);           /* style: non-zero winding */
++  for(i = 0; i < n; i++){
++    int x = gl2psDrawU(xy[i][0]), y = gl2psDrawU(xy[i][1]);
++    gl2psDrawWord(&gl2psDrawBody, i ? 8 : 2);
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)x);
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)y);
++    gl2psDrawBoxAdd(box, &have, x, y);
++  }
++  gl2psDrawWord(&gl2psDrawBody, 5);           /* close */
++  gl2psDrawWord(&gl2psDrawBody, 0);           /* end */
++  gl2psDrawEnd(at, box);
++}
++
++static void gl2psDrawSmoothTriangle(GL2PSxyz xyz[3], GL2PSrgba rgba[3],
++                                    int depth)
++{
++  int i, k;
++  GL2PSxyz m[3];
++  GL2PSrgba c[3];
++
++  if(depth > 3 || gl2psSameColorThreshold(3, rgba, gl2ps->threshold)){
++    GLfloat avg[4];
++    for(k = 0; k < 4; k++)
++      avg[k] = (rgba[0][k] + rgba[1][k] + rgba[2][k]) / 3.0F;
++    gl2psDrawPolygon(3, xyz, gl2psDrawColour(depth ? avg : rgba[0]));
++    return;
++  }
++  /* midpoints: 0-1, 1-2, 2-0 */
++  for(k = 0; k < 3; k++){
++    m[0][k] = 0.5F * (xyz[0][k] + xyz[1][k]);
++    m[1][k] = 0.5F * (xyz[1][k] + xyz[2][k]);
++    m[2][k] = 0.5F * (xyz[2][k] + xyz[0][k]);
++  }
++  for(k = 0; k < 4; k++){
++    c[0][k] = 0.5F * (rgba[0][k] + rgba[1][k]);
++    c[1][k] = 0.5F * (rgba[1][k] + rgba[2][k]);
++    c[2][k] = 0.5F * (rgba[2][k] + rgba[0][k]);
++  }
++  for(i = 0; i < 3; i++){
++    GL2PSxyz t[3];
++    GL2PSrgba tc[3];
++    int a = i, b = (i + 2) % 3;  /* corner i with the midpoints next to it */
++    for(k = 0; k < 3; k++){
++      t[0][k] = xyz[i][k]; t[1][k] = m[a][k]; t[2][k] = m[b][k];
++    }
++    for(k = 0; k < 4; k++){
++      tc[0][k] = rgba[i][k]; tc[1][k] = c[a][k]; tc[2][k] = c[b][k];
++    }
++    gl2psDrawSmoothTriangle(t, tc, depth + 1);
++  }
++  gl2psDrawSmoothTriangle(m, c, depth + 1);
++}
++
++/* Lines: one path object while segments continue with the same look. */
++static void gl2psDrawEndLine(void)
++{
++  size_t at;
++  int k, box[4];
++  if(!gl2psDrawLineOpen) return;
++  gl2psDrawLineOpen = 0;
++  at = gl2psDrawBegin(2);
++  gl2psDrawWord(&gl2psDrawBody, 0xffffffffU);          /* no fill */
++  gl2psDrawWord(&gl2psDrawBody, gl2psDrawLineColour);
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawLineWidth);
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawLineStyle);
++  if(gl2psDrawLineNDash){
++    gl2psDrawWord(&gl2psDrawBody, 0);                  /* offset */
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawLineNDash);
++    for(k = 0; k < gl2psDrawLineNDash; k++)
++      gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawLineDash[k]);
++  }
++  gl2psDrawPut(&gl2psDrawBody, gl2psDrawLine.buf, gl2psDrawLine.len);
++  gl2psDrawWord(&gl2psDrawBody, 0);                    /* end */
++  for(k = 0; k < 4; k++) box[k] = gl2psDrawLineBox[k];
++  k = gl2psDrawLineWidth / 2 + 1;
++  box[0] -= k; box[1] -= k; box[2] += k; box[3] += k;
++  gl2psDrawEnd(at, box);
++  gl2psDrawLine.len = 0;
++}
++
++static void gl2psDrawLinePoint(int tag, GLfloat x, GLfloat y)
++{
++  int ix = gl2psDrawU(x), iy = gl2psDrawU(y), have = 1;
++  gl2psDrawWord(&gl2psDrawLine, (unsigned int)tag);
++  gl2psDrawWord(&gl2psDrawLine, (unsigned int)ix);
++  gl2psDrawWord(&gl2psDrawLine, (unsigned int)iy);
++  if(tag == 2 && gl2psDrawLine.len == 12) have = 0;
++  gl2psDrawBoxAdd(gl2psDrawLineBox, &have, ix, iy);
++}
++
++static void gl2psDrawStartLine(GL2PSprimitive *prim)
++{
++  int join = 0, cap = 0, n = 0, k, array[10];
++  switch(prim->linejoin){
++  case GL2PS_LINE_JOIN_ROUND: join = 1; break;
++  case GL2PS_LINE_JOIN_BEVEL: join = 2; break;
++  default: join = 0; break;
++  }
++  switch(prim->linecap){
++  case GL2PS_LINE_CAP_ROUND: cap = 1; break;
++  case GL2PS_LINE_CAP_SQUARE: cap = 2; break;
++  default: cap = 0; break;
++  }
++  gl2psDrawLineColour = gl2psDrawColour(prim->verts[0].rgba);
++  gl2psDrawLineWidth = gl2psDrawU(prim->width);
++  gl2psDrawLineStyle = join | (cap << 2) | (cap << 4);
++  gl2psDrawLineNDash = 0;
++  if(prim->pattern && prim->factor){
++    gl2psParseStipplePattern(prim->pattern, prim->factor, &n, array);
++    for(k = 0; k < n && k < 10; k++)
++      gl2psDrawLineDash[k] = gl2psDrawU((GLfloat)array[k]);
++    gl2psDrawLineNDash = n;
++    if(n) gl2psDrawLineStyle |= 1 << 7;
++  }
++  gl2psDrawLine.len = 0;
++  gl2psDrawLineOpen = 1;
++  gl2psDrawLinePoint(2, prim->verts[0].xyz[0], prim->verts[0].xyz[1]);
++}
++
++static void gl2psDrawPoint(GLfloat x, GLfloat y, GLfloat d,
++                           unsigned int colour)
++{
++  /* a circle of four Bezier quarters */
++  const GLfloat k = 0.5523F;
++  GLfloat r = 0.5F * (d > 0 ? d : 1.0F);
++  int box[4], have = 0;
++  size_t at = gl2psDrawBegin(2);
++  GLfloat q[4][2] = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } };
++  int i;
++  gl2psDrawWord(&gl2psDrawBody, colour);
++  gl2psDrawWord(&gl2psDrawBody, 0xffffffffU);
++  gl2psDrawWord(&gl2psDrawBody, 0);
++  gl2psDrawWord(&gl2psDrawBody, 0);
++  gl2psDrawWord(&gl2psDrawBody, 2);
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(x + r));
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(y));
++  for(i = 0; i < 4; i++){
++    GLfloat *a = q[i], *b = q[(i + 1) % 4];
++    gl2psDrawWord(&gl2psDrawBody, 6);
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(x + r * (a[0] + k * b[0])));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(y + r * (a[1] + k * b[1])));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(x + r * (b[0] + k * a[0])));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(y + r * (b[1] + k * a[1])));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(x + r * b[0]));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(y + r * b[1]));
++  }
++  gl2psDrawWord(&gl2psDrawBody, 5);
++  gl2psDrawWord(&gl2psDrawBody, 0);
++  gl2psDrawBoxAdd(box, &have, gl2psDrawU(x - r), gl2psDrawU(y - r));
++  gl2psDrawBoxAdd(box, &have, gl2psDrawU(x + r), gl2psDrawU(y + r));
++  gl2psDrawEnd(at, box);
++}
++
++/* The RISC OS font for a PostScript font name, as a font table number. */
++static int gl2psDrawFont(const char *ps)
++{
++  const char *ro = "Homerton.Medium";
++  int i;
++  static const char *const map[][2] = {
++    { "Helvetica-BoldOblique", "Homerton.Bold.Oblique" },
++    { "Helvetica-Oblique", "Homerton.Medium.Oblique" },
++    { "Helvetica-Bold", "Homerton.Bold" },
++    { "Helvetica", "Homerton.Medium" },
++    { "Times-BoldItalic", "Trinity.Bold.Italic" },
++    { "Times-Italic", "Trinity.Medium.Italic" },
++    { "Times-Bold", "Trinity.Bold" },
++    { "Times", "Trinity.Medium" },
++    { "Courier-BoldOblique", "Corpus.Bold.Oblique" },
++    { "Courier-Oblique", "Corpus.Medium.Oblique" },
++    { "Courier-Bold", "Corpus.Bold" },
++    { "Courier", "Corpus.Medium" },
++    { "Symbol", "Sidney" },
++  };
++  if(ps){
++    for(i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++)
++      if(!strncmp(ps, map[i][0], strlen(map[i][0]))){
++        ro = map[i][1];
++        break;
++      }
++  }
++  for(i = 0; i < gl2psDrawNFonts; i++)
++    if(!strcmp(gl2psDrawFonts[i], ro))
++      return i + 1;
++  if(gl2psDrawNFonts >= 16)
++    return 1;
++  strcpy(gl2psDrawFonts[gl2psDrawNFonts], ro);
++  return ++gl2psDrawNFonts;
++}
++
++/* UTF-8 to Latin-1 (RISC OS fonts in the Latin-1 alphabet). */
++static void gl2psDrawLatin1(const char *s, GL2PSdrawbuf *out)
++{
++  const unsigned char *p = (const unsigned char*)s;
++  while(*p){
++    unsigned int c = *p++;
++    if(c >= 0xc0 && c < 0xe0 && (*p & 0xc0) == 0x80){
++      c = ((c & 0x1f) << 6) | (*p++ & 0x3f);
++    }
++    else if(c >= 0xe0 && c < 0xf0 && (p[0] & 0xc0) == 0x80 && (p[1] & 0xc0) == 0x80){
++      c = ((c & 0x0f) << 12) | ((p[0] & 0x3f) << 6) | (p[1] & 0x3f);
++      p += 2;
++    }
++    else if(c >= 0xf0 && (p[0] & 0xc0) == 0x80 && (p[1] & 0xc0) == 0x80
++            && (p[2] & 0xc0) == 0x80){
++      c = '?';
++      p += 3;
++    }
++    if(c < 32) c = ' ';
++    if(c > 255) c = (c == 0x2212) ? '-' : '?';  /* minus sign */
++    {
++      unsigned char b = (unsigned char)c;
++      gl2psDrawPut(out, &b, 1);
++    }
++  }
++  {
++    unsigned char z = 0;
++    gl2psDrawPut(out, &z, 1);
++  }
++}
++
++static void gl2psDrawText(GL2PSprimitive *prim)
++{
++  GL2PSstring *t = prim->data.text;
++  GL2PSvertex *v = &prim->verts[prim->numverts == 2 ? 1 : 0];
++  GL2PSdrawbuf s = { NULL, 0, 0 };
++  GLfloat x = v->xyz[0], y = v->xyz[1];
++  GLfloat size = t->fontsize > 0 ? (GLfloat)t->fontsize : 10.0F;
++  GLfloat ang = t->angle * 3.14159265F / 180.0F;
++  GLfloat w, h, ca = (GLfloat)cos(ang), sa = (GLfloat)sin(ang);
++  int font = gl2psDrawFont(t->fontname), box[4], have = 0, i;
++  size_t at;
++  GLfloat cx[4], cy[4];
++
++  /* gl2psTextOptColorBL gives the corner of the unrotated text box
++     (verts[1]) and the anchor (verts[0]): turn the corner's offset from
++     the anchor with the text, as the PDF back end does. */
++  if(prim->numverts == 2 && t->angle != 0.0F){
++    GLfloat dx = v->xyz[0] - prim->verts[0].xyz[0];
++    GLfloat dy = v->xyz[1] - prim->verts[0].xyz[1];
++    x = prim->verts[0].xyz[0] + ca * dx - sa * dy;
++    y = prim->verts[0].xyz[1] + sa * dx + ca * dy;
++  }
++  gl2psDrawLatin1(t->str, &s);
++  if(s.len <= 1){
++    gl2psFree(s.buf);
++    return;
++  }
++  /* The bbox, estimated: Draw draws the text where it is; the box is for
++     redrawing and selecting, so it errs on the large side. */
++  w = 0.62F * size * (GLfloat)(s.len - 1);
++  h = size;
++  cx[0] = 0; cy[0] = -0.3F * h;
++  cx[1] = w; cy[1] = -0.3F * h;
++  cx[2] = w; cy[2] = 1.1F * h;
++  cx[3] = 0; cy[3] = 1.1F * h;
++  for(i = 0; i < 4; i++)
++    gl2psDrawBoxAdd(box, &have,
++                    gl2psDrawU(x + ca * cx[i] - sa * cy[i]),
++                    gl2psDrawU(y + sa * cx[i] + ca * cy[i]));
++
++  if(t->angle == 0.0F){
++    at = gl2psDrawBegin(1);
++  }
++  else{
++    at = gl2psDrawBegin(12);
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)(int)(ca * 65536.0F));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)(int)(sa * 65536.0F));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)(int)(-sa * 65536.0F));
++    gl2psDrawWord(&gl2psDrawBody, (unsigned int)(int)(ca * 65536.0F));
++    gl2psDrawWord(&gl2psDrawBody, 0);
++    gl2psDrawWord(&gl2psDrawBody, 0);
++    gl2psDrawWord(&gl2psDrawBody, 0);                  /* font flags */
++  }
++  gl2psDrawWord(&gl2psDrawBody, gl2psDrawColour(prim->verts[0].rgba));
++  gl2psDrawWord(&gl2psDrawBody, gl2psDrawColour(gl2ps->bgcolor));
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)font);
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(size));
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(size));
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(x));
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)gl2psDrawU(y));
++  gl2psDrawPut(&gl2psDrawBody, s.buf, s.len);
++  gl2psDrawEnd(at, box);
++  gl2psFree(s.buf);
++}
++
++static void gl2psDrawPixmap(GLfloat x, GLfloat y, GL2PSimage *im)
++{
++  int w = im->width, h = im->height, r, c, box[4], have = 0;
++  size_t at;
++  unsigned int mode = (6U << 27) | (90U << 14) | (90U << 1) | 1U;
++  if(w < 1 || h < 1) return;
++  at = gl2psDrawBegin(5);
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)(44 + 4 * w * h));
++  gl2psDrawPut(&gl2psDrawBody, "octave\0\0\0\0\0\0", 12);
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)(w - 1));
++  gl2psDrawWord(&gl2psDrawBody, (unsigned int)(h - 1));
++  gl2psDrawWord(&gl2psDrawBody, 0);
++  gl2psDrawWord(&gl2psDrawBody, 31);
++  gl2psDrawWord(&gl2psDrawBody, 44);
++  gl2psDrawWord(&gl2psDrawBody, 44);
++  gl2psDrawWord(&gl2psDrawBody, mode);
++  for(r = 0; r < h; r++){         /* gl2psGetRGB's row 0 is the top */
++    for(c = 0; c < w; c++){
++      GLfloat rgba[4];
++      rgba[3] = gl2psGetRGB(im, (GLuint)c, (GLuint)r, &rgba[0], &rgba[1], &rgba[2]);
++      gl2psDrawWord(&gl2psDrawBody, gl2psDrawColour(rgba) >> 8);
++    }
++  }
++  gl2psDrawBoxAdd(box, &have, gl2psDrawU(x), gl2psDrawU(y));
++  gl2psDrawBoxAdd(box, &have, gl2psDrawU(x + im->zoom_x * (GLfloat)w),
++                  gl2psDrawU(y + im->zoom_y * (GLfloat)h));
++  gl2psDrawEnd(at, box);
++}
++
++static void gl2psPrintDrawHeader(void)
++{
++  gl2psDrawBody.len = 0;
++  gl2psDrawLine.len = 0;
++  gl2psDrawHaveBox = 0;
++  gl2psDrawNFonts = 0;
++  gl2psDrawLineOpen = 0;
++  gl2psResetLineProperties();
++}
++
++static void gl2psPrintDrawPrimitive(void *data)
++{
++  GL2PSprimitive *prim = *(GL2PSprimitive**)data;
++  GL2PSxyz xyz[4];
++  GL2PSrgba rgba[4];
++  int i, k;
++
++  if((gl2ps->options & GL2PS_OCCLUSION_CULL) && prim->culled) return;
++
++  if(prim->type != GL2PS_LINE) gl2psDrawEndLine();
++
++  for(i = 0; i < prim->numverts && i < 4; i++){
++    for(k = 0; k < 3; k++) xyz[i][k] = prim->verts[i].xyz[k];
++    for(k = 0; k < 4; k++) rgba[i][k] = prim->verts[i].rgba[k];
++  }
++
++  switch(prim->type){
++  case GL2PS_POINT:
++    gl2psDrawPoint(xyz[0][0], xyz[0][1], prim->width, gl2psDrawColour(rgba[0]));
++    break;
++  case GL2PS_LINE:
++    if(!gl2psDrawLineOpen ||
++       !gl2psSamePosition(gl2ps->lastvertex.xyz, prim->verts[0].xyz) ||
++       !gl2psSameColor(gl2ps->lastrgba, prim->verts[0].rgba) ||
++       gl2ps->lastlinewidth != prim->width ||
++       gl2ps->lastlinecap != prim->linecap ||
++       gl2ps->lastlinejoin != prim->linejoin ||
++       gl2ps->lastpattern != prim->pattern ||
++       gl2ps->lastfactor != prim->factor){
++      gl2psDrawEndLine();
++      gl2psDrawStartLine(prim);
++    }
++    gl2psDrawLinePoint(8, xyz[1][0], xyz[1][1]);
++    gl2ps->lastvertex = prim->verts[1];
++    gl2psSetLastColor(prim->verts[0].rgba);
++    gl2ps->lastlinewidth = prim->width;
++    gl2ps->lastlinecap = prim->linecap;
++    gl2ps->lastlinejoin = prim->linejoin;
++    gl2ps->lastpattern = prim->pattern;
++    gl2ps->lastfactor = prim->factor;
++    break;
++  case GL2PS_TRIANGLE:
++    gl2psDrawSmoothTriangle(xyz, rgba, 0);
++    break;
++  case GL2PS_QUADRANGLE:
++    gl2psDrawPolygon(4, xyz, gl2psDrawColour(rgba[0]));
++    break;
++  case GL2PS_PIXMAP:
++    gl2psDrawPixmap(xyz[0][0], xyz[0][1], prim->data.image);
++    break;
++  case GL2PS_TEXT:
++    gl2psDrawText(prim);
++    break;
++  default:
++    break;
++  }
++}
++
++static void gl2psPrintDrawFinalPrimitive(void)
++{
++  gl2psDrawEndLine();
++}
++
++static void gl2psPrintDrawBeginViewport(GLint viewport[4])
++{
++  GLint idx;
++  GLfloat rgba[4];
++
++  glRenderMode(GL_FEEDBACK);
++  gl2psResetLineProperties();
++
++  if(gl2ps->header){
++    gl2psPrintDrawHeader();
++    gl2ps->header = GL_FALSE;
++  }
++
++  if(gl2ps->options & GL2PS_DRAW_BACKGROUND){
++    GLfloat r[4][3];
++    if(gl2ps->colormode == GL_RGBA || gl2ps->colorsize == 0){
++      glGetFloatv(GL_COLOR_CLEAR_VALUE, rgba);
++    }
++    else{
++      glGetIntegerv(GL_INDEX_CLEAR_VALUE, &idx);
++      rgba[0] = gl2ps->colormap[idx][0];
++      rgba[1] = gl2ps->colormap[idx][1];
++      rgba[2] = gl2ps->colormap[idx][2];
++    }
++    rgba[3] = 1.0F;
++    r[0][0] = (GLfloat)viewport[0]; r[0][1] = (GLfloat)viewport[1];
++    r[1][0] = (GLfloat)(viewport[0] + viewport[2]); r[1][1] = r[0][1];
++    r[2][0] = r[1][0]; r[2][1] = (GLfloat)(viewport[1] + viewport[3]);
++    r[3][0] = r[0][0]; r[3][1] = r[2][1];
++    r[0][2] = r[1][2] = r[2][2] = r[3][2] = 0;
++    gl2psDrawPolygon(4, r, gl2psDrawColour(rgba));
++  }
++}
++
++static GLint gl2psPrintDrawEndViewport(void)
++{
++  GLint res = gl2psPrintPrimitives();
++  gl2psDrawEndLine();
++  return res;
++}
++
++static void gl2psPrintDrawFooter(void)
++{
++  GL2PSdrawbuf hdr = { NULL, 0, 0 };
++  int box[4], k;
++
++  gl2psDrawEndLine();
++  if(gl2psDrawHaveBox){
++    for(k = 0; k < 4; k++) box[k] = gl2psDrawBox[k];
++  }
++  else{
++    box[0] = gl2psDrawU((GLfloat)gl2ps->viewport[0]);
++    box[1] = gl2psDrawU((GLfloat)gl2ps->viewport[1]);
++    box[2] = gl2psDrawU((GLfloat)(gl2ps->viewport[0] + gl2ps->viewport[2]));
++    box[3] = gl2psDrawU((GLfloat)(gl2ps->viewport[1] + gl2ps->viewport[3]));
++  }
++  gl2psDrawPut(&hdr, "Draw", 4);
++  gl2psDrawWord(&hdr, 201);
++  gl2psDrawWord(&hdr, 0);
++  gl2psDrawPut(&hdr, "Octave      ", 12);
++  for(k = 0; k < 4; k++) gl2psDrawWord(&hdr, (unsigned int)box[k]);
++  if(gl2psDrawNFonts){
++    size_t at = hdr.len;
++    int i;
++    gl2psDrawWord(&hdr, 0);
++    gl2psDrawWord(&hdr, 0);
++    for(i = 0; i < gl2psDrawNFonts; i++){
++      unsigned char n = (unsigned char)(i + 1);
++      gl2psDrawPut(&hdr, &n, 1);
++      gl2psDrawPut(&hdr, gl2psDrawFonts[i], strlen(gl2psDrawFonts[i]) + 1);
++    }
++    while(hdr.len & 3){
++      unsigned char z = 0;
++      gl2psDrawPut(&hdr, &z, 1);
++    }
++    gl2psDrawSetWord(&hdr, at + 4, (unsigned int)(hdr.len - at));
++  }
++  fwrite(hdr.buf, 1, hdr.len, gl2ps->stream);
++  if(gl2psDrawBody.len)
++    fwrite(gl2psDrawBody.buf, 1, gl2psDrawBody.len, gl2ps->stream);
++  gl2psFree(hdr.buf);
++  gl2psFree(gl2psDrawBody.buf);
++  gl2psFree(gl2psDrawLine.buf);
++  gl2psDrawBody.buf = gl2psDrawLine.buf = NULL;
++  gl2psDrawBody.len = gl2psDrawBody.cap = 0;
++  gl2psDrawLine.len = gl2psDrawLine.cap = 0;
++}
++
++/* definition of the RISC OS Draw backend */
++
++static GL2PSbackend gl2psDRAW = {
++  gl2psPrintDrawHeader,
++  gl2psPrintDrawFooter,
++  gl2psPrintDrawBeginViewport,
++  gl2psPrintDrawEndViewport,
++  gl2psPrintDrawPrimitive,
++  gl2psPrintDrawFinalPrimitive,
++  "aff",
++  "RISC OS Draw file"
++};
++
++/*********************************************************************
++ *
+  * General primitive printing routine
+  *
+  *********************************************************************/
+@@ -5838,7 +6500,8 @@
+   &gl2psTEX, /* 2 */
+   &gl2psPDF, /* 3 */
+   &gl2psSVG, /* 4 */
+-  &gl2psPGF  /* 5 */
++  &gl2psPGF, /* 5 */
++  &gl2psDRAW /* 6: RISC OS Draw */
+ };
+ 
+ static void gl2psComputeTightBoundingBox(void *data)
+--- a/gl2ps.h
++++ b/gl2ps.h
+@@ -106,6 +106,7 @@
+ #define GL2PS_PDF 3
+ #define GL2PS_SVG 4
+ #define GL2PS_PGF 5
++#define GL2PS_DRAW 6  /* RISC OS Draw file (Octave on RISC OS) */
+ 
+ /* Sorting algorithms */
+ 

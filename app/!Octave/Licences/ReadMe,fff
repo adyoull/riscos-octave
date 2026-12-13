@@ -39,6 +39,23 @@ Built into the program (each licence is in the file of that name):
   libgfortran          GCC 10.2's Fortran runtime, under the GPL v3 with
                        the GCC Runtime Library Exception
 
+  RapidJSON 297637bc   MIT: RapidJSON (jsonencode, jsondecode)
+
+In the Forge folder beside !Octave: Octave Forge packages, each under its
+own licence, in its folder's packinfo.COPYING (control, signal, io,
+struct, optim, image, statistics and datatypes: GPL v3 or later).  Code
+they include:
+
+  SLICOT (control)     BSD-3-Clause: SLICOT
+  LIBSVM 3.37          GPL v3 (by permission; see statistics' svm.cpp)
+   (statistics)
+  date and tz          MIT: date
+   (datatypes, H. Hinnant; with a small RISC OS change, in the source)
+  tz database          public domain: tzdata
+   (datatypes)
+  pugixml (datatypes)  MIT: pugixml
+  miniz (datatypes)    MIT: miniz
+
 In !Octave.lib:
 
   OpenBLAS 0.3.34      BSD-3-Clause: OpenBLAS

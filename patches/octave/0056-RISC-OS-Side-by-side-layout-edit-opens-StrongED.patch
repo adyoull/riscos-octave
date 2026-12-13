@@ -1,0 +1,273 @@
+From 2942979a14b48012b6f4404465865fc80354dc66 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 10:00:00 +0000
+Subject: [PATCH] RISC OS: Side by side layout; edit opens StrongED
+
+Side by side, on the icon bar menu, shows the script, the figures, the
+console and the Workspace together, as Octave's Qt desktop does: the
+script last opened for editing goes down the left 40% of the screen in
+its editor's window, the figures top right (cascaded, the current one in
+front), the console and the Workspace below them.  Windows of other
+tasks are moved the way the Wimp moves them, with an Open_Window_Request
+sent to the window; the editor's window is the one that takes the caret
+after the file is opened (Wimp_GetCaretPosition, its owner found with
+Wimp_SendMessage 19).  Without a script, the editor window that has the
+caret is used.
+
+edit, New and the Files window open a script with Alias$@EditType_FFF
+when it is set (StrongED sets it) before falling back to Filer_Run, so
+the file opens in StrongED even when another editor was started later
+and took Alias$@RunType_FFF.
+---
+ libinterp/corefcn/riscos-desktop.cc | 152 +++++++++++++++++++++++++++-
+ libinterp/corefcn/riscos-toolkit.cc |  28 +++++
+ 2 files changed, 179 insertions(+), 1 deletion(-)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index 6d66592..dc96527 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -56,6 +56,9 @@
+ 
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
++// riscos-toolkit.cc: the open figure windows, the current figure last.
++extern std::vector<int> riscos_figure_windows ();
++
+ #if defined (__riscos)
+ 
+ // Quote for an Octave command line.
+@@ -85,6 +88,34 @@ filer_open (const std::string& unix_path)
+   _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
+ }
+ 
++// Open a text file in the user's text editor: the one that set
++// Alias$@EditType_FFF (StrongED does), as RISC OS's "edit" convention
++// has it, since the editor that runs Text files (Alias$@RunType_FFF) is
++// whichever started last (often Edit).  Else as the Filer would.
++static void
++editor_open (const std::string& unix_path)
++{
++  char ro[1024];
++  int ftype = 0;
++  if (! __riscosify_std (unix_path.c_str (), 0, ro, sizeof (ro), &ftype))
++    return;
++  char alias[512];
++  int len = 0;
++  if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "Alias$@EditType_FFF",
++               alias, sizeof (alias) - 1, 0, 3, &len) && len > 0)
++    {
++      std::string cmd (alias, len);
++      std::size_t p = cmd.find ("%*0");
++      if (p != std::string::npos)
++        cmd.replace (p, 3, ro);
++      else
++        cmd += std::string (" ") + ro;
++      _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++      return;
++    }
++  filer_open (unix_path);
++}
++
+ // Text files that Octave edits: make sure they are typed Text (&FFF) so
+ // the Filer gives them to the text editor.
+ static void
+@@ -492,6 +523,7 @@ public:
+     add_menu_item ("Files", [this] () { show_file_browser (); });
+     add_menu_item ("Study", [] () { riscos_study::show (); });
+     add_menu_item ("Debug", [this] () { show_debug (); });
++    add_menu_item ("Side by side", [this] () { side_by_side (); });
+     add_idle ([this] () { variables_idle (); });
+     add_menu_item ("User guide", [] () { open_user_guide (); });
+ 
+@@ -685,8 +717,9 @@ public:
+   bool edit_file (const std::string& file)
+   {
+     std::string f = sys::file_ops::tilde_expand (file);
++    m_last_script = sys::env::make_absolute (f);
+     make_text_type (f);
+-    filer_open (f);
++    editor_open (f);
+     return true;
+   }
+ 
+@@ -816,6 +849,117 @@ public:
+     update_debug_window ();
+   }
+ 
++  // ---- Side by side: the code, the console, the workspace and the
++  // figures all in view at once, as MATLAB's and Octave's Qt desktops
++  // show them.  The code is the script last opened for editing, in
++  // StrongED (or whatever the Filer opens it with); without one, the
++  // editor window that has the caret.  Windows of other tasks are moved
++  // the way the Wimp moves them, by an Open_Window_Request to the window.
++
++  // Rectangles (visible areas, OS units) for each part of the layout.
++  struct layout_box { int x0, y0, x1, y1; };
++
++  void layout_boxes (layout_box& code, layout_box& fig, layout_box& con,
++                     layout_box& ws)
++  {
++    int sw, sh;
++    riscos_wimp::screen_size (sw, sh);
++    const int bottom = 140;            // the icon bar
++    const int title = 44, bar = 44;    // title bar, scroll bar
++    const int gap = 8;
++    int split_x = sw * 40 / 100;       // code | the rest
++    int ws_x = sw * 74 / 100;          // console | workspace
++    int split_y = bottom + (sh - bottom) * 44 / 100;   // figures above
++    code = { gap, bottom + bar, split_x - bar - gap, sh - title };
++    // (figure windows have no horizontal scroll bar)
++    fig = { split_x + gap, split_y + gap, sw - bar - gap, sh - title };
++    con = { split_x + gap, bottom + bar, ws_x - bar - gap, split_y - title };
++    ws = { ws_x + gap, bottom + bar, sw - bar - gap, split_y - title };
++  }
++
++  // Ask HANDLE's owner (Octave or another task) to open it at BOX, at
++  // the front.
++  static void request_open (int handle, const layout_box& box)
++  {
++    int b[10];
++    b[0] = handle;
++    if (_swix (Wimp_GetWindowState, _INR (1, 2), b, 0))
++      return;
++    b[1] = box.x0; b[2] = box.y0; b[3] = box.x1; b[4] = box.y1;
++    b[7] = -1;                         // in front
++    _swix (Wimp_SendMessage, _INR (0, 2), 2, b, handle);
++  }
++
++  // The window with the caret, if it belongs to another task (an
++  // editor), else 0.
++  static int foreign_caret_window ()
++  {
++    int c[6];
++    if (_swix (Wimp_GetCaretPosition, _IN (1), c) || c[0] <= 0)
++      return 0;
++    int me = 0, owner = 0;
++    _swix (Wimp_ReadSysInfo, _IN (0) | _OUT (0), 5, &me);
++    int msg[5] = { 20, 0, 0, 0, 0 };
++    if (_swix (Wimp_SendMessage, _INR (0, 3) | _OUT (2), 19, msg, c[0], 0,
++               &owner))
++      return 0;
++    return (owner && owner != me) ? c[0] : 0;
++  }
++
++  void side_by_side ()
++  {
++    layout_box code, fig, con, ws;
++    layout_boxes (code, fig, con, ws);
++    show_workspace ();
++    request_open (riscos_wimp::console_handle (), con);
++    if (m_workspace)
++      request_open (m_workspace, ws);
++    // Figures: cascaded in their area, the current one at the front.
++    std::vector<int> figs = riscos_figure_windows ();
++    int n = figs.size ();
++    for (int i = 0; i < n; i++)
++      {
++        int off = i * 48;              // the back ones peek out above
++        layout_box b = { fig.x0 + off, fig.y0, fig.x1, fig.y1 - off };
++        request_open (figs[i], b);
++      }
++    // The code.
++    m_layout_code = code;
++    if (! m_last_script.empty () && sys::file_exists (m_last_script))
++      {
++        m_layout_caret = foreign_caret_window ();
++        editor_open (m_last_script);
++        m_layout_wait = true;
++        _swix (OS_ReadMonotonicTime, _OUT (0), &m_layout_t0);
++      }
++    else if (int w = foreign_caret_window ())
++      request_open (w, code);
++    else
++      octave_stdout << "Side by side: open a script for editing (edit NAME,"
++                       " or double-click it in Files) to see it beside the"
++                       " output.\n";
++  }
++
++  // After opening the script: its editor window takes the caret.
++  void layout_idle ()
++  {
++    int now = 0;
++    _swix (OS_ReadMonotonicTime, _OUT (0), &now);
++    int w = foreign_caret_window ();
++    if (w && w != m_layout_caret)
++      {
++        request_open (w, m_layout_code);
++        m_layout_wait = false;
++      }
++    else if (now - m_layout_t0 > 500)
++      {
++        // The editor already showed the file and kept the caret.
++        if (w)
++          request_open (w, m_layout_code);
++        m_layout_wait = false;
++      }
++  }
++
+   void show_debug ()
+   {
+     if (! m_debug)
+@@ -1127,6 +1271,8 @@ public:
+   // Between commands: variables to open, and open ones to show again.
+   void variables_idle ()
+   {
++    if (m_layout_wait)
++      layout_idle ();
+     for (int w : m_dead_grids)
+       riscos_wimp::close_grid (w);
+     m_dead_grids.clear ();
+@@ -1439,6 +1585,10 @@ private:
+   int m_debug = 0;
+   bool m_debugging = false;
+   std::string m_dbg_file;
++  std::string m_last_script;           // the script last opened to edit
++  bool m_layout_wait = false;          // Side by side: waiting for it
++  int m_layout_t0 = 0, m_layout_caret = 0;
++  layout_box m_layout_code = { 0, 0, 0, 0 };
+   int m_dbg_line = -1;
+   std::vector<std::string> m_dbg_src;
+   std::map<std::string, std::set<int>> m_breaks;
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index f117f72..cc466a9 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -3328,6 +3328,34 @@ public:
+ 
+ static bool toolkit_loaded = false;
+ 
++// The Wimp handles of the open figure windows, the current figure last
++// (riscos-desktop.cc's Side by side layout places them).
++std::vector<int>
++riscos_figure_windows ()
++{
++  std::vector<int> v;
++  gh_manager& gh_mgr = __get_gh_manager__ ();
++  double cur = gh_mgr.current_figure ().value ();
++  int cur_handle = 0;
++  for (auto& kv : s_figs)
++    if (kv.second.open && kv.second.handle)
++      {
++        if (kv.first == cur)
++          cur_handle = kv.second.handle;
++        else
++          v.push_back (kv.second.handle);
++      }
++  if (cur_handle)
++    v.push_back (cur_handle);
++  return v;
++}
++
++OCTAVE_END_NAMESPACE(octave)
++
++#else
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++std::vector<int> riscos_figure_windows () { return std::vector<int> (); }
+ OCTAVE_END_NAMESPACE(octave)
+ 
+ #endif
+-- 
+2.43.0
+

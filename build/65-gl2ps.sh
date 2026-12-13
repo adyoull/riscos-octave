@@ -1,8 +1,8 @@
 #!/bin/bash
-# 65-gl2ps.sh: gl2ps 1.4.2 (PDF, EPS, PostScript, SVG and TikZ output from
-# print), static, with zlib and libpng.  Its OpenGL calls are renamed to
-# gl2ps_egl_* and fetched from EGL by gl2ps-egl.c, as Octave's own are, so
-# the program links only libEGL.
+# 65-gl2ps.sh: gl2ps 1.4.2 (PDF, EPS, PostScript, SVG, TikZ and, with the
+# port's patch, RISC OS Draw output from print), static, with zlib and
+# libpng.  Its OpenGL calls are renamed to gl2ps_egl_* and fetched from EGL
+# by gl2ps-egl.c, as Octave's own are, so the program links only libEGL.
 set -e
 . "$(dirname "$0")/env.sh"
 cd $SRC/gl2ps-1.4.2

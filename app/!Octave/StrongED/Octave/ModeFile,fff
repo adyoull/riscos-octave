@@ -1,0 +1,146 @@
+#-------------------------------------------------------------------------------
+#
+#	Name    : Octave
+#	Purpose : StrongED mode for GNU Octave (and MATLAB) scripts and
+#	          functions (.m files)
+#	Author  : Octave for RISC OS
+#	Licence : Freeware
+#	Version : 1.00, 13-12-2026
+#
+#	Comments start with % or # (StrongED colours two kinds of comment,
+#	so %{ ... %} block comments show as comments line by line only where
+#	each line starts with % or #).  Strings are "double quoted" (with \ escapes) or 'single
+#	quoted' (with '' for a quote).  A quote right after a name or a closing
+#	bracket is Octave's transpose (A'), which this mode can't tell from a
+#	string: such a line is coloured as a string to its end.
+#
+#	F2 lists the functions in the file.
+#
+#	A word may be in one SyntaxWords group only: StrongED stops colouring
+#	altogether if a word is in two.
+#
+#-------------------------------------------------------------------------------
+
+Search
+	Function	< {" "} "function "
+	Opener		("if" | "for" | "parfor" | "while" | "switch" | "case" | "otherwise" | "do" | "try" | "catch" | "unwind_protect" | "unwind_protect_cleanup" | "function" | "else" | "elseif" | "classdef" | "properties" | "methods" | "events" | "enumeration")
+	Closer		("end" | "endif" | "endfor" | "endparfor" | "endwhile" | "endswitch" | "until" | "end_try_catch" | "end_unwind_protect" | "endfunction" | "else" | "elseif" | "case" | "otherwise" | "catch" | "unwind_protect_cleanup" | "endclassdef" | "endproperties" | "endmethods" | "endevents" | "endenumeration")
+	IndentExpr	< {" "} Opener
+	OutdentExpr	< {" "} Closer
+End
+
+#-------------------------------------------------------------------------------
+
+ID_FirstChar	A-Za-z_
+ID_Middle	A-Za-z_0-9
+
+SyntaxOptions
+	SingleQuote	Yes
+	DoubleQuote	Yes
+	QuoteChar	\
+	QuoteQuote	No
+	SplitString	Yes
+	HexPrefix	0x
+	Functions	Spaces
+End
+
+SyntaxComment 1
+	CommentType	OneLine
+	StartWhere	Anywhere
+	StartWith	%
+End
+
+SyntaxComment 2
+	CommentType	OneLine
+	StartWhere	Anywhere
+	StartWith	#
+End
+
+
+# Keywords: control flow and functions
+SyntaxWords Group1 case
+	if elseif else end endif for endfor parfor
+	endparfor while endwhile do until switch case otherwise
+	endswitch break continue return try catch end_try_catch unwind_protect
+	unwind_protect_cleanup end_unwind_protect function endfunction global persistent
+End
+
+# classdef blocks
+SyntaxWords Group2 case
+	classdef endclassdef properties endproperties methods endmethods events endevents
+	enumeration endenumeration
+End
+
+# Constants and special variables
+SyntaxWords Group3 case
+	true false pi e Inf inf NaN nan
+	NA eps realmax realmin intmax intmin flintmax nargin
+	nargout varargin varargout ans
+End
+
+# Common built-in functions
+SyntaxWords Group4 case
+	abs acos all any arrayfun asin atan atan2
+	axis bar ceil cell cell2mat cellfun char class
+	clc clear close colorbar colormap columns cos cosh
+	cross cumprod cumsum datestr deal det diag diff
+	disp display double eig error eval exist exp
+	eye factorial fclose feval fft fieldnames figure filter
+	find fix fliplr flipud floor fopen fprintf fread
+	fscanf fwrite gca gcf get grid hist histc
+	hold ifft imag imread imshow imwrite input int2str
+	interp1 inv isa iscell ischar isempty isequal isfield
+	isfinite isinf islogical ismember isnan isnumeric isreal isscalar
+	isstruct isvector keyboard kron legend length linspace load
+	log log10 log2 logical logspace lower lu max
+	mean median mesh meshgrid min mod norm num2str
+	numel ones pause pinv pkg plot plot3 polyfit
+	polyval print printf prod qr rand randi randn
+	rank real regexp regexprep rem repmat reshape round
+	rows save scatter scatter3 set sign sin sinh
+	size sort sprintf sqrt squeeze std strcat strcmp
+	strcmpi strfind strjoin strrep strsplit strtrim struct sub2ind
+	subplot sum surf svd tan tanh tic title
+	toc trace trapz transpose tril triu uint8
+	unique upper var view warning xlabel ylabel zeros
+	zlabel
+End
+
+
+#-------------------------------------------------------------------------------
+
+SmartIndent Case
+	IndentSize	2
+	IndentAfter	IndentExpr
+	OutdentLine	OutdentExpr
+End
+
+#-------------------------------------------------------------------------------
+
+KeyList
+	Return		ReindentText(Line,Force) NewLine()
+	cs-R		ReindentText(,Force)
+End
+
+#-------------------------------------------------------------------------------
+
+Functions
+	Icon		LoF
+	Menu		List of functions  F2
+	Help		HOct_lof
+	Key		F2
+	Select		ListOfFound( Function, Text, Whole, NoLine, Case, Nosort )
+End
+
+#-------------------------------------------------------------------------------
+
+Shortcuts
+	if(	if (\@)\n\i  \@\nendif
+	fo(	for \@ = \@\n\i  \@\nendfor
+	wh(	while (\@)\n\i  \@\nendwhile
+	fu(	function \@ = \@ (\@)\n\i  \@\nendfunction
+	sw(	switch (\@)\n\i  case \@\n\i    \@\n\i  otherwise\n\i    \@\nendswitch
+	tr(	try\n\i  \@\ncatch err\n\i  \@\nend_try_catch
+End
+
+#-------------------------------------------------------------------------------

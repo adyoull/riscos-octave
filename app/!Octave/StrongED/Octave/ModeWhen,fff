@@ -1,0 +1,9 @@
+Rules Exclude
+  fff,**.!StrongED.Defaults.Modes.**
+  fff,**.!StrED_cfg.UserPrefs.Modes.**
+End
+
+Rules Include
+  fff,**/m
+  fff,**.m.*
+End

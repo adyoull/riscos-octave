@@ -1,0 +1,92 @@
+From 53e510a3c87db8f9259e2236087a59207a5b203b Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 13:20:00 +0000
+Subject: [PATCH] RISC OS: edit gives the file to the editor if it is running
+
+editor_open ran the Alias$@EditType_FFF command every time, and
+StrongED's !Run starts a second copy when one is running, so each edit
+(and each Side by side) added another StrongED to the icon bar.  If the
+program the alias names is running (TaskManager_EnumerateTasks), the file
+goes to its task in a Message_DataOpen instead.
+---
+ libinterp/corefcn/riscos-desktop.cc | 57 +++++++++++++++++++++++++++++
+ 1 file changed, 57 insertions(+)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index dc96527..f4654e0 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -88,6 +88,37 @@ filer_open (const std::string& unix_path)
+   _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
+ }
+ 
++// The task handle of a running program with this name (as the Task
++// Manager shows it, case ignored), or 0.
++static int
++running_task (const std::string& name)
++{
++  if (name.empty ())
++    return 0;
++  int buf[64];
++  int next = 0;
++  do
++    {
++      int end = 0;
++      if (_swix (0x42681 /* TaskManager_EnumerateTasks */, _INR (0, 2)
++                 | _OUT (0) | _OUT (1), next, buf, sizeof (buf), &next, &end))
++        return 0;
++      for (int *e = buf; e < reinterpret_cast<int *> (end); e += 4)
++        {
++          const char *n = reinterpret_cast<const char *> (e[1]);
++          std::size_t k = 0;
++          while (k < name.size () && n[k] > ' '
++                 && std::tolower (static_cast<unsigned char> (n[k]))
++                    == std::tolower (static_cast<unsigned char> (name[k])))
++            k++;
++          if (k == name.size () && n[k] <= ' ')
++            return e[0];
++        }
++    }
++  while (next >= 0);
++  return 0;
++}
++
+ // Open a text file in the user's text editor: the one that set
+ // Alias$@EditType_FFF (StrongED does), as RISC OS's "edit" convention
+ // has it, since the editor that runs Text files (Alias$@RunType_FFF) is
+@@ -105,6 +136,32 @@ editor_open (const std::string& unix_path)
+                alias, sizeof (alias) - 1, 0, 3, &len) && len > 0)
+     {
+       std::string cmd (alias, len);
++      // If that editor is running already, give it the file
++      // (Message_DataOpen to its task): running its !Run again would
++      // start a second copy, as StrongED does.
++      // The application: "Run ...!StrongED.!Run %*0" names !StrongED.
++      std::size_t run = cmd.find (".!Run");
++      std::size_t bang = (run != std::string::npos && run > 0
++                          ? cmd.rfind ('!', run - 1) : cmd.rfind ('!'));
++      if (bang != std::string::npos)
++        {
++          std::size_t end = cmd.find_first_of (". ", bang + 1);
++          std::string app = cmd.substr (bang + 1, end == std::string::npos
++                                                  ? std::string::npos
++                                                  : end - bang - 1);
++          int task = running_task (app);
++          if (task)
++            {
++              int m[64];
++              std::memset (m, 0, sizeof (m));
++              m[4] = 5;                        // Message_DataOpen
++              m[10] = 0xFFF;
++              std::snprintf (reinterpret_cast<char *> (&m[11]), 200, "%s", ro);
++              m[0] = (44 + static_cast<int> (std::strlen (ro)) + 4) & ~3;
++              if (! _swix (Wimp_SendMessage, _INR (0, 2), 17, m, task))
++                return;
++            }
++        }
+       std::size_t p = cmd.find ("%*0");
+       if (p != std::string::npos)
+         cmd.replace (p, 3, ro);
+-- 
+2.43.0
+

@@ -8,6 +8,8 @@ If "<MesaLibs$Dir>" = "" Then Error !Octave needs !MesaLibs (riscos-mesa) in !Bo
 Set octave$LD$Env "LD_LIBRARY_PATH=/OctLibs:;/MesaLibs:"
 | SparkFS opens zip and tar archives for unzip, untar, zip, tar and pkg install
 RMEnsure SparkFS 0 If "<SparkFS$Dir>" <> "" Then Filer_Run <SparkFS$Dir>.!Run
+| Octave's StrongED mode (colouring for /m files), copied once into StrongED's choices
+Obey <Octave$Dir>.StrongED.Install
 | Octave runs as a desktop task: its own console window and figure windows
 Set Octave$Wimp 1
 WimpSlot -min 131072K -max 131072K
