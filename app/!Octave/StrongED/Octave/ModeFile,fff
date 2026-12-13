@@ -15,6 +15,7 @@
 #	string: such a line is coloured as a string to its end.
 #
 #	F2 lists the functions in the file.
+#	F10 (or the run button) saves the script and runs it in Octave.
 #
 #	A word may be in one SyntaxWords group only: StrongED stops colouring
 #	altogether if a word is in two.
@@ -130,6 +131,12 @@ Functions
 	Help		HOct_lof
 	Key		F2
 	Select		ListOfFound( Function, Text, Whole, NoLine, Case, Nosort )
+
+	Icon		run
+	Menu		Run in Octave  F10
+	Help		HOct_run
+	Key		F10
+	Select		SetTmp() SaveRun("Octave <StrongED$Tmp_FileName>")
 End
 
 #-------------------------------------------------------------------------------

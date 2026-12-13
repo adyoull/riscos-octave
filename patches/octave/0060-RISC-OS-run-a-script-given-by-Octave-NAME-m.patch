@@ -1,0 +1,74 @@
+From 73f3d893794deedaa9ca3adf97cc8b7434619811 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 22:34:25 +0200
+Subject: [PATCH] RISC OS: run a script given by *Octave NAME/m once Octave is
+ ready
+
+riscos_wimp::run_file queues run ('PATH') as a drop on the icon bar
+does.  __riscos_desktop__ runs the script named by Octave$RunFile (set
+by the OctRun helper when it had to start Octave), then unsets it.  A
+running Octave already takes Message_DataLoad to window -2, which is
+what OctRun sends.
+---
+ libinterp/corefcn/riscos-desktop.cc | 11 +++++++++++
+ liboctave/util/riscos-wimp.cc       |  6 ++++++
+ liboctave/util/riscos-wimp.h        |  4 ++++
+ 3 files changed, 21 insertions(+)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index b4fcbba..907ceab 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -1877,6 +1877,17 @@ the interpreter (workspace, history and file windows).
+   evmgr.enable ();
+   evmgr.set_history ();
+   evmgr.set_workspace ();
++
++  // A script to run once Octave is ready: *Octave NAME/m started it
++  // (OctRun sets Octave$RunFile to its RISC OS name).
++  if (const char *f = std::getenv ("Octave$RunFile"))
++    {
++      std::string ro = f;
++      _swix (OS_SetVarVal, _INR (0, 4), "Octave$RunFile", nullptr, -1, 0, 0);
++      char ux[1024];
++      if (! ro.empty () && __unixify_std (ro.c_str (), ux, sizeof (ux), 0xFFF))
++        riscos_wimp::run_file (ux);
++    }
+ #else
+   octave_unused_parameter (interp);
+ #endif
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 958bdb7..7cda2eb 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -1022,6 +1022,12 @@ run_command (const std::string& cmd)
+     s_pending_cmds.push_back (cmd);
+ }
+ 
++void
++run_file (const std::string& path)
++{
++  run_command ("run (" + quoted (path) + ")");
++}
++
+ // Pasted text: whole lines run one after another (like pasting into a
+ // terminal), what follows the last newline stays on the command line.
+ static void
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 724719b..ca44a97 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -224,6 +224,10 @@ extern OCTAVE_API void copy_selection ();
+ extern OCTAVE_API void paste ();
+ extern OCTAVE_API void select_all ();
+ 
++// Run a script (a Unix name) at the next prompt, as a drop on the icon
++// bar does: run ('PATH').
++extern OCTAVE_API void run_file (const std::string& path);
++
+ // Put text on the command line (to edit before running it).
+ extern OCTAVE_API void set_command_line (const std::string& text);
+ 
+-- 
+2.43.0
+

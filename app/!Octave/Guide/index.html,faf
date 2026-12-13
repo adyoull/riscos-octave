@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos6</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos7</span>
 </div>
 </header>
 <main>
@@ -232,7 +232,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <p>A <b>script</b> is a text file of commands, with a name ending in <code>.m</code> (<code>/m</code> on RISC OS). Running it runs the commands in order.</p>
 <ul>
 <li><b>New</b> on the console toolbar makes an empty script and opens it in your text editor: StrongED if it has been seen, otherwise Edit. Type commands, save.</li>
-<li>Run it by typing its name (without <code>.m</code>) in the console, choosing <b>Run script</b> from the console's menu, or dragging it from the Filer onto the console.</li>
+<li>Run it by typing its name (without <code>.m</code>) in the console, choosing <b>Run script</b> from the console's menu, dragging it from the Filer onto the console, or from outside Octave (see below).</li>
 <li>Double-click a script in the Files window to edit it again.</li>
 </ul>
 <div class="box tip"><b class="label">TIP</b>Lines starting with <code>%%</code> divide a script into <b>sections</b> with headings. A study's script is made of them (<a href="#ch12">Chapter 12</a>), and a report shows each section under its heading.</div>
@@ -249,8 +249,14 @@ octave:3&gt; plot (x, sin (x))</pre>
 <tr><td>Grey</td><td>Comments, after <code>%</code> or <code>#</code>.</td></tr>
 <tr><td>Black</td><td>Everything else: variables, numbers and operators.</td></tr>
 </table>
-<p>The mode also indents the line after <code>if</code>, <code>for</code>, <code>function</code> and so on, and puts <code>end</code>, <code>else</code> and the rest back in line. Press <b>F2</b> (or click the list button on StrongED's toolbar) for a list of the functions in the file; click one to go to it.</p>
+<p>The mode also indents the line after <code>if</code>, <code>for</code>, <code>function</code> and so on, and puts <code>end</code>, <code>else</code> and the rest back in line. Press <b>F2</b> (or click the list button on StrongED's toolbar) for a list of the functions in the file; click one to go to it. Press <b>F10</b> (or click the running man on the toolbar) to save the script and run it in Octave: the run is the same as typing it at the prompt, so its variables join the Workspace and its figures stay open.</p>
+<div class="box rem"><b class="label">REMEMBER</b>The first time you press F10, StrongED asks whether to allow the <b>Run</b> action of the Octave mode, because it runs a command. Click <b>Allow always</b> (or <b>Allow action</b> to be asked again next time).</div>
 <div class="box tip"><b class="label">TIP</b>The colours are StrongED choices of the Octave mode, so you can change them in StrongED's own Colours choices for the mode if you prefer others.</div>
+<h4>Running scripts from outside Octave</h4>
+<p>The <code>*Octave</code> command gives a script to the Octave that's running, as if you had dragged it onto Octave's icon bar icon. Type it in a task window (<b>Ctrl+F12</b>), put it in an Obey file, or give it to another program's run button:</p>
+<pre>*Octave ADFS::HardDisc4.$.OctaveStudies.tides/m</pre>
+<p>The script runs at Octave's next prompt and the console comes to the front. Because it runs in the session you already have, it sees your variables and they see its results. If Octave isn't running, the command starts it and the script runs once the prompt appears. Give a folder instead and it becomes Octave's current folder. <code>*Octave</code> on its own just starts Octave if it isn't running.</p>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b><code>*Octave</code> is set up when the Filer first sees <code>!Octave</code>, and runs the small helper <code>!Octave.OctRun</code>. It has to join the desktop for a moment, so at the F12 command line (outside the desktop) use <code>*WimpTask Octave name/m</code> instead.</div>
 <h4>Side by side</h4>
 <p>Choose <b>Side by side</b> from Octave's icon bar menu to see your script and its results at once. The script you last opened for editing goes on the left, in its editor window, taking 40% of the screen. Figures go top right, with the current figure in front and the others stepped behind it. The console and the Workspace go below them, so you see each new variable as your script makes it.</p>
 <figure><img src="images/side-by-side.png" alt="Side by side: the script in StrongED, a figure, the console and the Workspace"><figcaption>Side by side: <code>xmastree.m</code> (in Examples) in StrongED, the figure it draws, the console and the Workspace.</figcaption></figure>

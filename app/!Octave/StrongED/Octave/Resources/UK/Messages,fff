@@ -1,6 +1,7 @@
 # Octave Mode
 
 HOct_lof:Generate a list of the functions in this file.
+HOct_run:Save this script and run it in Octave (it starts Octave if it isn't running).
 
 Group1:Keywords
 Group2:classdef

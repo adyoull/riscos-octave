@@ -2,4 +2,6 @@
 If "<Octave$Dir>" = "" Then Set Octave$Dir <Obey$Dir>
 IconSprites <Obey$Dir>.!Sprites
 Set OctLibs$Path <Octave$Dir>.lib.
-Set Alias$Octave Run <Octave$Dir>.!Run %%*0
+| *Octave NAME/m runs a script in the Octave that's running (OctRun
+| starts Octave first if it isn't)
+SetMacro Alias$Octave Run <Octave$Dir>.OctRun %%*0

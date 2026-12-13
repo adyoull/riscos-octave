@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos6, 13 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos7, 13 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -56,6 +56,11 @@ What you get
     modes if it isn't there (it never replaces one).
   - Start Octave here, on the Files window's menu, makes Octave start in
     that folder.  Choices are kept in <Choices$Write>.Octave.Choices.
+  - *Octave NAME/m (in a task window, an Obey file or another program's
+    run button) runs a script in the Octave that's running, as a drag
+    onto its icon bar icon does; it starts Octave if it isn't running.
+    In StrongED, F10 saves the script and runs it in Octave.  At the F12
+    command line use *WimpTask Octave NAME/m.
   - jsonencode and jsondecode.
   - publish, help and doc; zip, tar and friends through SparkFS.
   - Examples: a climate study's data, complex numbers, signals, a

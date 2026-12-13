@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased (riscos7)
+- **Run a script in the Octave that's running**: `*Octave NAME/m` (from a task window, an Obey file or another program's run button) hands the script to the running Octave, as a drag onto its icon bar icon does, so it sees and adds to the variables already there. If Octave isn't running it is started and runs the script when ready (`Octave$RunFile`). The small helper `!Octave.OctRun` does this (source in `tools/octrun`).
+- The StrongED mode has **Run in Octave** (F10, and a toolbar button): it saves the script and runs it with `*Octave`.
+- The mode's installer now brings an older copy of the Octave mode up to date (only files newer than the ones there are copied, so your own edits are kept).
+
 ## 11.3.0-riscos6 (13 December 2026)
 From the first reports on riscos5:
 - **Figures no longer go black** when they're uncovered on a Raspberry Pi with GPU present: a figure that wasn't the last one drawn is drawn again.

@@ -3,11 +3,14 @@
 # with the Octave Forge packages) and zip it with RISC OS filetypes.
 set -e
 . "$(dirname "$0")/env.sh"
-V=${1:-11.3.0-riscos6}
+V=${1:-11.3.0-riscos7}
 P=$W/out/package; O=$P/Octave; A=$O/'!Octave'
 rm -rf $P; mkdir -p $A/lib
 cp -r $REPO/app/'!Octave'/. $A/
 cp $W/out/octave $A/octave,e1f
+# OctRun: *Octave NAME/m runs a script in the Octave that's running.
+$CC -O2 -Wall -static -o $W/out/octrun $REPO/tools/octrun/octrun.c
+$HOST-strip -o $A/OctRun,e1f $W/out/octrun
 cp $W/out/lib/libopenblas.so.0 $A/lib/libopenblas.so.0,e1f
 cp -r $W/out/share $A/share
 cp -r $W/out/Forge $O/Forge
