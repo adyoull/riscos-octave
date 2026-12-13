@@ -34,6 +34,35 @@ get https://sourceforge.net/projects/qrupdate/files/qrupdate/1.2/qrupdate-1.1.2.
 # gl2ps 1.4.2 (vector output from print): Debian's copy of the release
 # tarball (sha256 f5a390ea332e756f8d08d2058b54d3d48600dc9e31d28146b6b780270ea26f94).
 get https://deb.debian.org/debian/pool/main/g/gl2ps/gl2ps_1.4.2+dfsg1.orig.tar.xz gl2ps-1.4.2.tar.xz gl2ps-1.4.2
+# RapidJSON (jsonencode/jsondecode): the commit the port was built with.
+if [ ! -d rapidjson ]; then
+  git clone https://github.com/Tencent/rapidjson.git rapidjson
+  git -C rapidjson checkout -q 297637bc0a0f00dc504dbc1a47ebdaa577f8ae19
+fi
+
+# Octave Forge packages (85-forge.sh), in $SRC/forge: Debian's copies of
+# the release tarballs (sourceforge is not always reachable), and
+# datatypes from its author's repository.
+mkdir -p forge
+( cd forge
+  fget () { # package version sha256
+    f=octave-$1_$2.orig.tar.gz
+    [ -f "$f" ] || curl -fL -o "$f" https://deb.debian.org/debian/pool/main/o/octave-$1/$f
+    echo "$3  $f" | sha256sum -c --quiet
+    tar xf "$f"
+  }
+  [ -d control-4.3.0 ]    || fget control 4.3.0 556b162909fe7d070cdb9a9f971207bde0680a0a40b37d0f82518741e0dae035
+  [ -d signal-1.4.9 ]     || fget signal 1.4.9 6a88ceddf8b4161c5c555119019dbaa02f9aeb5754f8e99f480616ca6f106e9e
+  [ -d io-2.7.2 ]         || fget io 2.7.2 bcaacaaea0c709afa74115f02e9d5f4b6cceddd812d5a8d843bfc5dbddee60a4
+  [ -d struct-1.0.18 ]    || fget struct 1.0.18 fccea7dd84c1104ed3babb47a28f05e0012a89c284f39ab094090450915294ce
+  [ -d statistics-release-2.1.4 ] || fget statistics 2.1.4 09f3cca21c2257f92721497e1e28ae259328204ffe4dbbdbf40f36695c7cc051
+  [ -d optim-1.6.3 ]      || fget optim 1.6.3 59fb3771a2d2a2313447532c59a2e000a6a7bb7a677f3ef8183fbaaab5493a14
+  [ -d image-2.20.2 ]     || fget image 2.20.2 d77b3526cb79f247ca53e3a7f7cafb9ed83b6d5958b3883315249bdaf87b5951
+  [ -d datatypes-1.6.3 ]  || git clone --depth 1 --branch release-1.6.3 https://github.com/pr0m1th3as/datatypes.git datatypes-1.6.3
+  [ -f datatypes-1.6.3/.riscos-patched ] || {
+    patch -d datatypes-1.6.3 -p1 < "$REPO"/patches/forge/datatypes-1.6.3-tz-riscos.patch
+    touch datatypes-1.6.3/.riscos-patched; }
+)
 
 # The RISC OS patches (git format-patch series: apply with git am).
 am () { # dir series

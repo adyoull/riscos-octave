@@ -1,0 +1,50 @@
+diff --git a/src/tz.cpp b/src/tz.cpp
+index d5b21f3..da86c2d 100644
+--- a/src/tz.cpp
++++ b/src/tz.cpp
+@@ -87,6 +87,10 @@
+ #endif  // _WIN32
+ 
+ #include "date/tz_private.h"
++#if defined(__riscos)
++#  include <stdio.h>
++#  include <kernel.h>
++#endif
+ 
+ #ifdef __APPLE__
+ #  include "date/ios.h"
+@@ -4214,6 +4218,34 @@ sniff_realpath(const char* timezone)
+ const time_zone*
+ tzdb::current_zone() const
+ {
++#if defined(__riscos)
++    // RISC OS (Octave port): no /etc/localtime.  Use Octave$TimeZone if
++    // set (an IANA name such as Europe/Paris), else Europe/London for the
++    // UK territory, else a fixed-offset Etc/GMT zone from the territory's
++    // current offset.
++    {
++        const char* z = std::getenv("Octave$TimeZone");
++        if (z && *z)
++            return locate_zone(z);
++        _kernel_swi_regs r;
++        if (!_kernel_swi(0x43040 /* Territory_Number */, &r, &r) && r.r[0] == 1)
++            return locate_zone("Europe/London");
++        if (!_kernel_swi(0x43048 /* Territory_ReadCurrentTimeZone */, &r, &r))
++        {
++            int off = r.r[1];                    /* centiseconds east */
++            if (off % 360000 == 0)
++            {
++                int h = off / 360000;
++                if (h == 0)
++                    return locate_zone("Etc/UTC");
++                char buf[16];
++                snprintf(buf, sizeof buf, "Etc/GMT%+d", -h);
++                return locate_zone(buf);
++            }
++        }
++        return locate_zone("Etc/UTC");
++    }
++#endif
+     // On some OS's a file called /etc/localtime may
+     // exist and it may be either a real file
+     // containing time zone details or a symlink to such a file.

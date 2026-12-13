@@ -26,10 +26,24 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
 - A debugger window (breakpoints, Step, Step in, Step out, Continue) and a variable editor (`openvar`).
 - The Study window builds a data study from menus (CSV import, tidy, plot, fit) and publishes it as a web page.
 - `publish`, `help`, `doc` and `pkg`. Zip and tar go through SparkFS.
+- JSON: `jsonencode` and `jsondecode` (RapidJSON).
+- Octave Forge packages, compiled code included (not yet in a release; see below): control (with SLICOT), signal, statistics, optim, image, io, struct and datatypes (`table`, `datetime` and friends).
 - A user guide (HTML, in `!Octave.Guide`).
 
 Not yet working:
 - Java.
+
+## Octave Forge packages
+From the next release the zip holds a folder called `Octave` with `!Octave` and `Forge` side by side. Each folder in `Forge` is a package. Nothing needs installing: `pkg list` shows what is there, and
+
+```
+pkg load signal
+upfirdn ([1 2 3], 1, 2)
+```
+
+works as on other systems. `pkg unload` takes a package's functions away again.
+
+RISC OS has no `dlopen` for Octave, so a package's compiled functions are in its folder's `ForgeCode` file (an ELF relocatable object), which Octave loads itself on `pkg load` (`libinterp/corefcn/riscos-forge-load.cc`). A `ForgeCode` file is stamped with the Octave API version it was built for, and Octave refuses one built for another version, so packages work with every build of the same Octave version. The packages are built by `build/85-forge.sh` with the scripts in `forge/`.
 
 ## Requirements
 - RISC OS 5, with !SharedLibs and SOManager.
@@ -46,6 +60,8 @@ Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46) and on RISC OS on Linux.
 | `patches/octave` | The RISC OS changes to Octave 11.3.0, as a `git format-patch` series, against tag `release-11-3-0`. They cover the desktop front end, RISC OS file names, EGL/RISC3D figures, MWC threads, and builds without shared libraries. |
 | `patches/openblas` | OpenBLAS 0.3.34: RISC OS detection, CPU count, no SysV IPC, no fork handler. |
 | `patches/gnulib` | One gnulib fix, against the commit Octave 11.3.0 bootstraps with. |
+| `patches/forge` | A change to the datatypes package: the time zone from RISC OS's territory settings. |
+| `forge` | Scripts that compile the Octave Forge packages into `ForgeCode` files and lay out the `Forge` folder, with the `config.h` files their configure scripts would make. |
 | `build` | Scripts that fetch the sources, build every library and Octave, and make the zip. See `build/README.md`. |
 | `app/!Octave` | The application, without the program and the data tree: `!Run`, `!Boot`, `!Help`, sprites, guide, examples and licences. |
 | `tests` | Scripts used to check each build on RISC OS. |

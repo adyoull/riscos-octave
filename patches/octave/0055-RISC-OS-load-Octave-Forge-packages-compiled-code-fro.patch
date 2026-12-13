@@ -1,0 +1,865 @@
+From 02c750ec228dd9065ff044ae14197b109ff0f010 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:15:00 +0000
+Subject: [PATCH] RISC OS: load Octave Forge packages' compiled code from a
+ Forge folder
+
+RISC OS has no dlopen for Octave to use, so Octave loads compiled package
+code itself.  Packages live in a Forge folder beside !Octave (or where
+Octave$Forge points): pkg list finds every folder there holding
+packinfo/DESCRIPTION, with no install step (forge_packages.m).
+
+A package folder's ForgeCode file is an ld -r ELF object made from the
+package's C, C++ and Fortran sources (the port's forge/ scripts).  When
+pkg load adds the folder to the path, riscos-forge-load.cc reads it,
+places its sections, applies its ARM relocations against the names the
+program exports (it is linked -rdynamic; names are found through
+ld-riscos's hash tables), reaches far calls and far PREL31 references
+through veneers, runs its constructors, gives its exception index to
+the unwinder (the program is linked with
+--wrap=__gnu_Unwind_Find_exidx) and calls its riscos_forge_install.
+
+The object must carry riscos_forge_api equal to OCTAVE_API_VERSION, so a
+package built for another Octave is refused with a message.  pkg unload
+puts back every built-in function the package added or replaced; pkg
+load installs them again without reloading the code.
+
+riscos-forge-load.cc is compiled and linked by the port's build scripts
+(it is not in module.mk).  __forge_load__ (FILE) loads a file directly.
+---
+ libinterp/corefcn/load-path.cc           |  20 +
+ libinterp/corefcn/riscos-forge-load.cc   | 668 +++++++++++++++++++++++
+ libinterp/corefcn/symtab.cc              |  11 +
+ scripts/pkg/private/forge_packages.m     |  62 +++
+ scripts/pkg/private/installed_packages.m |   2 +
+ 5 files changed, 763 insertions(+)
+ create mode 100644 libinterp/corefcn/riscos-forge-load.cc
+ create mode 100644 scripts/pkg/private/forge_packages.m
+
+diff --git a/libinterp/corefcn/load-path.cc b/libinterp/corefcn/load-path.cc
+index 22860bf..2da7e20 100644
+--- a/libinterp/corefcn/load-path.cc
++++ b/libinterp/corefcn/load-path.cc
+@@ -1018,6 +1018,15 @@ load_path::rehash ()
+   Vlast_prompt_time.stamp ();
+ }
+ 
++#if defined (__riscos__)
++// RISC OS: loads a package folder's compiled code, its ForgeCode file
++// (riscos-forge-load.cc).  Weak, so a build without it links.
++extern void riscos_forge_load_dir (interpreter&, const std::string&)
++  __attribute__ ((weak));
++extern void riscos_forge_unload_dir (interpreter&, const std::string&)
++  __attribute__ ((weak));
++#endif
++
+ void
+ load_path::execute_pkg_add_or_del (const std::string& dir,
+                                    const std::string& script_file)
+@@ -1025,10 +1034,21 @@ load_path::execute_pkg_add_or_del (const std::string& dir,
+   if (! octave_interpreter_ready)
+     return;
+ 
++#if defined (__riscos__)
++  if (script_file == "PKG_ADD" && riscos_forge_load_dir)
++    riscos_forge_load_dir (m_interpreter, dir);
++#endif
++
+   std::string file = sys::file_ops::concat (dir, script_file);
+ 
+   if (sys::file_exists (file))
+     source_file (file, "base");
++
++#if defined (__riscos__)
++  // After PKG_DEL, which may still use the package's functions.
++  if (script_file == "PKG_DEL" && riscos_forge_unload_dir)
++    riscos_forge_unload_dir (m_interpreter, dir);
++#endif
+ }
+ 
+ // FIXME: maybe we should also maintain a map to speed up this method of
+diff --git a/libinterp/corefcn/riscos-forge-load.cc b/libinterp/corefcn/riscos-forge-load.cc
+new file mode 100644
+index 0000000..7225a45
+--- /dev/null
++++ b/libinterp/corefcn/riscos-forge-load.cc
+@@ -0,0 +1,668 @@
++////////////////////////////////////////////////////////////////////////
++//
++// RISC OS: load an Octave Forge package's compiled functions.
++//
++// RISC OS has no dlopen for Octave to use, so the port loads compiled
++// package code itself.  Each package folder (in the Forge folder beside
++// !Octave) can hold a file "ForgeCode": an ELF relocatable object made
++// with "ld -r" from the package's C, C++ and Fortran sources, plus a small
++// function riscos_forge_install that registers its functions.  This file
++// reads such an object, places its sections in memory, applies its ARM
++// relocations against the names Octave exports (the program is linked
++// -rdynamic; ld-riscos's list of loaded objects holds their hash tables),
++// runs its constructors, records its exception table for the unwinder and
++// calls riscos_forge_install.
++//
++// Relocation types handled are those GCC emits for -fno-pic ARM code:
++// ABS32, TARGET1 (= ABS32), REL32, PREL31, CALL/JUMP24 (through a veneer
++// when the target is out of range), MOVW_ABS_NC/MOVT_ABS, TARGET2
++// (= GOT_PREL here, through a slot the loader makes) and NONE/V4BX.
++//
++// As with a shared library, a name both the package and Octave define
++// is taken from Octave (one copy of each inline function's statics).
++//
++////////////////////////////////////////////////////////////////////////
++
++#if defined (HAVE_CONFIG_H)
++#  include "config.h"
++#endif
++
++#if defined (__riscos__)
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++#include <algorithm>
++
++#include <kernel.h>
++#include <swis.h>
++
++#include "defun.h"
++#include "error.h"
++#include "interpreter.h"
++#include "ovl.h"
++#include "symtab.h"
++#include "file-ops.h"
++#include "lo-sysdep.h"
++#include "ov-builtin.h"
++#include "version.h"
++
++// ELF definitions (only what is used).
++namespace
++{
++  typedef struct { unsigned char e_ident[16]; uint16_t e_type, e_machine;
++    uint32_t e_version, e_entry, e_phoff, e_shoff, e_flags;
++    uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx; } Ehdr;
++  typedef struct { uint32_t sh_name, sh_type, sh_flags, sh_addr, sh_offset,
++    sh_size, sh_link, sh_info, sh_addralign, sh_entsize; } Shdr;
++  typedef struct { uint32_t st_name, st_value, st_size; unsigned char st_info,
++    st_other; uint16_t st_shndx; } Sym;
++  typedef struct { uint32_t r_offset, r_info; } Rel;
++
++  enum { SHT_SYMTAB = 2, SHT_NOBITS = 8, SHT_REL = 9, SHT_INIT_ARRAY = 14,
++         SHT_ARM_EXIDX = 0x70000001, SHF_ALLOC = 2, SHN_UNDEF = 0,
++         SHN_ABS = 0xfff1, SHN_COMMON = 0xfff2, STB_LOCAL = 0, STB_WEAK = 2,
++         ET_REL = 1, EM_ARM = 40 };
++  enum { R_ARM_NONE = 0, R_ARM_ABS32 = 2, R_ARM_REL32 = 3, R_ARM_CALL = 28,
++         R_ARM_JUMP24 = 29, R_ARM_TARGET1 = 38, R_ARM_V4BX = 40,
++         R_ARM_TARGET2 = 41, R_ARM_PREL31 = 42, R_ARM_MOVW_ABS_NC = 43,
++         R_ARM_MOVT_ABS = 44 };
++
++  // ld-riscos/so/2's struct elf_resolve, up to the fields used (as in
++  // riscos-crossdev's crtmixed.c).
++  typedef struct { int d_tag; union { unsigned d_val, d_ptr; } d_un; } Dyn;
++  struct elf_resolve
++  {
++    char *loadaddr; char *libname; unsigned dynamic_addr;
++    struct elf_resolve *next, *prev;
++    int libtype; void *symbol_scope;
++    unsigned short usage_count, init_flag;
++    unsigned nbucket; unsigned *elf_buckets; unsigned nchain; unsigned *chains;
++    unsigned dynamic_info[29]; unsigned dynamic_size; unsigned n_phent; void *ppnt;
++    char *endaddr; uint32_t exidx; int exidx_size;
++  };
++  struct r_debug { int r_version; struct elf_resolve *r_map; };
++  enum { DT_NULL = 0, DT_STRTAB = 5, DT_SYMTAB = 6, DT_DEBUG = 21 };
++
++  // One loaded package object: its code range and exception index.
++  struct loaded_object
++  {
++    uint32_t start, end, exidx;
++    int nexidx;
++  };
++
++  std::vector<loaded_object> loaded_objects;
++  // A loaded file: its install function, and what installing it
++  // changed (each name's previous built-in, undefined if there was none),
++  // so pkg unload can put things back and pkg load can install again.
++  struct loaded_file
++  {
++    int (*install) (octave::symbol_table&);
++    std::map<std::string, octave_value> previous;
++    bool installed;
++  };
++  std::map<std::string, loaded_file> loaded_files;
++  uint32_t last_base = 0, last_size = 0;
++}
++
++extern "C" Dyn _DYNAMIC[] __attribute__ ((weak));
++
++// The unwinder asks this for the exception index covering an address
++// (the program is linked with --wrap=__gnu_Unwind_Find_exidx); package
++// code is looked up here, everything else as before.
++extern "C" uint32_t __real___gnu_Unwind_Find_exidx (uint32_t, int *);
++
++extern "C" uint32_t
++__wrap___gnu_Unwind_Find_exidx (uint32_t addr, int *nrec)
++{
++  for (const auto& o : loaded_objects)
++    if (addr >= o.start && addr < o.end)
++      {
++        *nrec = o.nexidx;
++        return o.exidx;
++      }
++  return __real___gnu_Unwind_Find_exidx (addr, nrec);
++}
++
++// Package code registers its static destructors with __cxa_atexit, which
++// takes the address of a __dso_handle (the program's is hidden).
++static char forge_dso_handle;
++
++// The program's __emutls_get_address (libgcc's, for thread_local) is
++// hidden, and libgcc's copy can't be loaded (it is built for GCCSDK's
++// shared-library GOT scheme), so package code gets this one.  Package code
++// runs on Octave's main thread, so each variable has one instance.
++struct forge_emutls_object
++{
++  uint32_t size, align;
++  void *address;
++  void *templ;
++};
++
++static void *
++forge_emutls_get_address (forge_emutls_object *obj)
++{
++  if (! obj->address)
++    {
++      uint32_t al = obj->align < 8 ? 8 : obj->align;
++      char *p = static_cast<char *> (std::malloc (obj->size + al));
++      if (! p)
++        std::abort ();
++      p = reinterpret_cast<char *> ((reinterpret_cast<uint32_t> (p) + al - 1) & ~(al - 1));
++      if (obj->templ)
++        std::memcpy (p, obj->templ, obj->size);
++      else
++        std::memset (p, 0, obj->size);
++      obj->address = p;
++    }
++  return obj->address;
++}
++
++static unsigned long
++elf_hash (const char *name)
++{
++  unsigned long h = 0, g;
++  while (*name)
++    {
++      h = (h << 4) + static_cast<unsigned char> (*name++);
++      if ((g = h & 0xf0000000))
++        h ^= g >> 24;
++      h &= ~g;
++    }
++  return h;
++}
++
++// The address of NAME as defined by the program or a library ld-riscos
++// loaded, or 0.
++static uint32_t
++program_symbol (const char *name, bool& found)
++{
++  found = false;
++  if (std::strcmp (name, "__dso_handle") == 0)
++    {
++      found = true;
++      return reinterpret_cast<uint32_t> (&forge_dso_handle);
++    }
++  if (std::strcmp (name, "__emutls_get_address") == 0)
++    {
++      found = true;
++      return reinterpret_cast<uint32_t> (&forge_emutls_get_address);
++    }
++  if (std::strncmp (name, "__aeabi_unwind_cpp_pr", 21) == 0)
++    {
++      // Only marked as needed (R_ARM_NONE): the unwinder knows them by number.
++      found = true;
++      return 0;
++    }
++  if (! _DYNAMIC)
++    return 0;
++  unsigned long h = elf_hash (name);
++  for (Dyn *d = _DYNAMIC; d->d_tag != DT_NULL; d++)
++    if (d->d_tag == DT_DEBUG && d->d_un.d_ptr)
++      {
++        r_debug *r = reinterpret_cast<r_debug *> (d->d_un.d_ptr);
++        for (elf_resolve *t = r->r_map; t; t = t->next)
++          {
++            if (! t->nbucket || ! t->dynamic_info[DT_SYMTAB]
++                || ! t->dynamic_info[DT_STRTAB])
++              continue;
++            const Sym *sym = reinterpret_cast<const Sym *>
++              (t->loadaddr + t->dynamic_info[DT_SYMTAB]);
++            const char *str = t->loadaddr + t->dynamic_info[DT_STRTAB];
++            for (unsigned i = t->elf_buckets[h % t->nbucket]; i; i = t->chains[i])
++              if (sym[i].st_shndx != SHN_UNDEF
++                  && std::strcmp (str + sym[i].st_name, name) == 0)
++                {
++                  found = true;
++                  uint32_t v = sym[i].st_value;
++                  if (sym[i].st_shndx != SHN_ABS)
++                    v += reinterpret_cast<uint32_t> (t->loadaddr);
++                  return v;
++                }
++          }
++      }
++  return 0;
++}
++
++OCTAVE_BEGIN_NAMESPACE(octave)
++
++typedef int (*install_fcn) (symbol_table&);
++
++static int install_file (interpreter& interp, loaded_file& entry);
++
++// Load FILE; returns the number of functions it registered.
++int
++riscos_forge_load (interpreter& interp, const std::string& file)
++{
++  auto lf = loaded_files.find (file);
++  if (lf != loaded_files.end ())
++    return lf->second.installed ? 0 : install_file (interp, lf->second);
++
++  FILE *f = std::fopen (file.c_str (), "rb");
++  if (! f)
++    error ("__forge_load__: can't open %s", file.c_str ());
++  std::fseek (f, 0, SEEK_END);
++  long len = std::ftell (f);
++  std::fseek (f, 0, SEEK_SET);
++  std::vector<char> buf (len);
++  bool ok = std::fread (buf.data (), 1, len, f) == static_cast<size_t> (len);
++  std::fclose (f);
++  if (! ok)
++    error ("__forge_load__: can't read %s", file.c_str ());
++
++  const char *img = buf.data ();
++  const Ehdr *eh = reinterpret_cast<const Ehdr *> (img);
++  if (len < static_cast<long> (sizeof (Ehdr)) || std::memcmp (eh->e_ident, "\177ELF", 4)
++      || eh->e_type != ET_REL || eh->e_machine != EM_ARM)
++    error ("__forge_load__: %s isn't compiled package code for RISC OS",
++           file.c_str ());
++
++  const Shdr *sh = reinterpret_cast<const Shdr *> (img + eh->e_shoff);
++  int nsh = eh->e_shnum;
++
++  // Lay out the allocated sections: at their own addresses when ld -r gave
++  // them some (build_forge.py's script does), otherwise one after another.
++  std::vector<uint32_t> sec_off (nsh, 0);
++  uint32_t size = 0;
++  for (int i = 0; i < nsh; i++)
++    if (sh[i].sh_flags & SHF_ALLOC)
++      {
++        uint32_t al = sh[i].sh_addralign ? sh[i].sh_addralign : 1;
++        uint32_t off = sh[i].sh_addr;
++        if (off < size)
++          off = (size + al - 1) & ~(al - 1);
++        sec_off[i] = off;
++        size = std::max (size, off + sh[i].sh_size);
++      }
++
++  // The symbol table, and its COMMON symbols (given space after the rest).
++  const Shdr *symsh = nullptr;
++  for (int i = 0; i < nsh; i++)
++    if (sh[i].sh_type == SHT_SYMTAB)
++      symsh = &sh[i];
++  if (! symsh)
++    error ("__forge_load__: %s has no symbol table", file.c_str ());
++  const Sym *syms = reinterpret_cast<const Sym *> (img + symsh->sh_offset);
++  int nsyms = symsh->sh_size / sizeof (Sym);
++  const char *strtab = img + sh[symsh->sh_link].sh_offset;
++
++  // The Octave API the package was built for (forge_link.py stamps it).
++  {
++    std::string api;
++    for (int i = 1; i < nsyms; i++)
++      if (syms[i].st_shndx != SHN_UNDEF && syms[i].st_shndx < nsh
++          && std::strcmp (strtab + syms[i].st_name, "riscos_forge_api") == 0
++          && sh[syms[i].st_shndx].sh_type != SHT_NOBITS)
++        {
++          const char *s = img + sh[syms[i].st_shndx].sh_offset + syms[i].st_value;
++          api.assign (s, strnlen (s, 32));
++        }
++    if (api != OCTAVE_API_VERSION)
++      error ("__forge_load__: %s was built for %s, but this is Octave %s "
++             "(%s): use the package's build for this version",
++             file.c_str (), api.empty () ? "another Octave" : ("Octave API " + api).c_str (),
++             OCTAVE_VERSION, OCTAVE_API_VERSION);
++  }
++
++  std::vector<uint32_t> common_off (nsyms, 0);
++  for (int i = 0; i < nsyms; i++)
++    if (syms[i].st_shndx == SHN_COMMON)
++      {
++        uint32_t al = syms[i].st_value ? syms[i].st_value : 4;
++        size = (size + al - 1) & ~(al - 1);
++        common_off[i] = size;
++        size += syms[i].st_size;
++      }
++
++  // Veneers (8 bytes) for far calls and slots (4 bytes) for TARGET2, one
++  // per symbol at most, after everything else.
++  size = (size + 7) & ~7u;
++  uint32_t veneer_base = size;
++  size += 8 * nsyms;
++  uint32_t slot_base = size;
++  size += 4 * nsyms;
++
++  char *mem = static_cast<char *> (std::malloc (size + 8));
++  if (! mem)
++    error ("__forge_load__: not enough memory for %s (%u bytes)",
++           file.c_str (), size);
++  mem = reinterpret_cast<char *> ((reinterpret_cast<uint32_t> (mem) + 7) & ~7u);
++  std::memset (mem, 0, size);
++  uint32_t base = reinterpret_cast<uint32_t> (mem);
++  for (int i = 0; i < nsh; i++)
++    if ((sh[i].sh_flags & SHF_ALLOC) && sh[i].sh_type != SHT_NOBITS)
++      std::memcpy (mem + sec_off[i], img + sh[i].sh_offset, sh[i].sh_size);
++
++  // Symbol values.
++  std::vector<uint32_t> value (nsyms, 0);
++  std::vector<int> veneer (nsyms, -1), slot (nsyms, -1);
++  int nveneers = 0, nslots = 0;
++  std::string missing;
++  for (int i = 1; i < nsyms; i++)
++    {
++      const Sym& s = syms[i];
++      const char *name = strtab + s.st_name;
++      int bind = s.st_info >> 4;
++      if (s.st_shndx == SHN_UNDEF)
++        {
++          bool found;
++          value[i] = program_symbol (name, found);
++          if (! found && bind != STB_WEAK && *name)
++            {
++              if (missing.size () < 400)
++                missing += std::string (missing.empty () ? "" : ", ") + name;
++            }
++          continue;
++        }
++      if (bind != STB_LOCAL && *name)
++        {
++          bool found;
++          uint32_t v = program_symbol (name, found);
++          if (found)
++            {
++              value[i] = v;
++              continue;
++            }
++        }
++      if (s.st_shndx == SHN_ABS)
++        value[i] = s.st_value;
++      else if (s.st_shndx == SHN_COMMON)
++        value[i] = base + common_off[i];
++      else if (s.st_shndx < nsh)
++        value[i] = base + sec_off[s.st_shndx] + s.st_value;
++    }
++  if (! missing.empty ())
++    {
++      error ("__forge_load__: %s needs %s, which this Octave doesn't have",
++             file.c_str (), missing.c_str ());
++    }
++
++  // A veneer for symbol SI (at S): LDR pc, [pc, #-4]; .word S.
++  auto make_veneer = [&] (int si, uint32_t S) -> uint32_t
++  {
++    if (veneer[si] < 0)
++      {
++        veneer[si] = nveneers++;
++        uint32_t *v = reinterpret_cast<uint32_t *>
++          (mem + veneer_base + 8 * veneer[si]);
++        v[0] = 0xe51ff004;
++        v[1] = S;
++      }
++    return base + veneer_base + 8 * veneer[si];
++  };
++
++  // Relocations.
++  for (int i = 0; i < nsh; i++)
++    {
++      if (sh[i].sh_type != SHT_REL)
++        continue;
++      int target = sh[i].sh_info;
++      if (target >= nsh || ! (sh[target].sh_flags & SHF_ALLOC))
++        continue;
++      const Rel *rel = reinterpret_cast<const Rel *> (img + sh[i].sh_offset);
++      int nrel = sh[i].sh_size / sizeof (Rel);
++      char *sec = mem + sec_off[target];
++      for (int k = 0; k < nrel; k++)
++        {
++          uint32_t *p = reinterpret_cast<uint32_t *> (sec + rel[k].r_offset);
++          uint32_t P = reinterpret_cast<uint32_t> (p);
++          int type = rel[k].r_info & 0xff;
++          int si = rel[k].r_info >> 8;
++          uint32_t S = value[si];
++          switch (type)
++            {
++            case R_ARM_NONE:
++            case R_ARM_V4BX:
++              break;
++            case R_ARM_ABS32:
++            case R_ARM_TARGET1:
++              *p += S;
++              break;
++            case R_ARM_REL32:
++              *p += S - P;
++              break;
++            case R_ARM_PREL31:
++              {
++                // An exception table's reference to the personality routine
++                // (or code): 31 bits reach +/-1 GB, and the package can be
++                // further than that from Octave (in a dynamic area), so a
++                // far target is reached through a veneer.
++                int32_t a = static_cast<int32_t> (*p << 1) >> 1;
++                int64_t off = static_cast<int64_t> (S) + a - P;
++                if (off >= 0x40000000 || off < -0x40000000)
++                  {
++                    if (a != 0)
++                      error ("__forge_load__: %s has a PREL31 reference with "
++                             "an addend to %s, out of range",
++                             file.c_str (), strtab + syms[si].st_name);
++                    off = static_cast<int64_t> (make_veneer (si, S)) - P;
++                  }
++                *p = (*p & 0x80000000u) | (static_cast<uint32_t> (off) & 0x7fffffffu);
++              }
++              break;
++            case R_ARM_TARGET2:
++              if (slot[si] < 0)
++                {
++                  slot[si] = nslots++;
++                  *reinterpret_cast<uint32_t *> (mem + slot_base + 4 * slot[si]) = S;
++                }
++              *p += base + slot_base + 4 * slot[si] - P;
++              break;
++            case R_ARM_CALL:
++            case R_ARM_JUMP24:
++              {
++                int32_t a = static_cast<int32_t> (*p << 8) >> 6;
++                int32_t off = static_cast<int32_t> (S + a - P);
++                if (S == 0)
++                  {
++                    // An undefined weak function: not called.
++                    break;
++                  }
++                if (off >= 0x2000000 || off < -0x2000000 || (S & 1))
++                  {
++                    if (S & 1)
++                      error ("__forge_load__: %s calls Thumb code (%s)",
++                             file.c_str (), strtab + syms[si].st_name);
++                    off = static_cast<int32_t> (make_veneer (si, S) + a - P);
++                  }
++                *p = (*p & 0xff000000u) | ((static_cast<uint32_t> (off) >> 2) & 0x00ffffffu);
++              }
++              break;
++            case R_ARM_MOVW_ABS_NC:
++            case R_ARM_MOVT_ABS:
++              {
++                uint32_t ins = *p;
++                int32_t a = static_cast<int16_t> (((ins >> 4) & 0xf000) | (ins & 0xfff));
++                uint32_t v = S + a;
++                if (type == R_ARM_MOVT_ABS)
++                  v >>= 16;
++                v &= 0xffff;
++                *p = (ins & 0xfff0f000u) | ((v & 0xf000) << 4) | (v & 0xfff);
++              }
++              break;
++            default:
++              error ("__forge_load__: %s has relocation type %d, which the "
++                     "loader doesn't handle", file.c_str (), type);
++            }
++        }
++    }
++
++  // Make the new code visible to instruction fetch.
++  _swix (OS_SynchroniseCodeAreas, _INR (0, 2), 1, base, base + size - 1);
++
++  // The exception index, sorted by address as the unwinder expects.
++  loaded_object obj = { base, base + size, 0, 0 };
++  for (int i = 0; i < nsh; i++)
++    if (sh[i].sh_type == SHT_ARM_EXIDX)
++      {
++        if (obj.nexidx)
++          error ("__forge_load__: %s has more than one exception index",
++                 file.c_str ());
++        uint32_t *e = reinterpret_cast<uint32_t *> (mem + sec_off[i]);
++        int n = sh[i].sh_size / 8;
++        std::vector<std::pair<uint32_t, uint32_t>> ent (n);
++        for (int k = 0; k < n; k++)
++          {
++            uint32_t at = reinterpret_cast<uint32_t> (&e[2 * k]);
++            uint32_t fn = at + (static_cast<int32_t> (e[2 * k] << 1) >> 1);
++            uint32_t w = e[2 * k + 1];
++            if (w != 1 && ! (w & 0x80000000u))
++              w = at + 4 + (static_cast<int32_t> (w << 1) >> 1);   // to address
++            ent[k] = { fn, w };
++          }
++        std::vector<int> inline_data (n);
++        for (int k = 0; k < n; k++)
++          {
++            uint32_t w = e[2 * k + 1];
++            inline_data[k] = (w == 1 || (w & 0x80000000u));
++          }
++        std::vector<int> order (n);
++        for (int k = 0; k < n; k++)
++          order[k] = k;
++        std::stable_sort (order.begin (), order.end (),
++                          [&ent] (int x, int y) { return ent[x].first < ent[y].first; });
++        std::vector<std::pair<uint32_t, uint32_t>> sorted (n);
++        std::vector<int> sinl (n);
++        for (int k = 0; k < n; k++)
++          {
++            sorted[k] = ent[order[k]];
++            sinl[k] = inline_data[order[k]];
++          }
++        for (int k = 0; k < n; k++)
++          {
++            uint32_t at = reinterpret_cast<uint32_t> (&e[2 * k]);
++            e[2 * k] = (sorted[k].first - at) & 0x7fffffffu;
++            if (sinl[k])
++              e[2 * k + 1] = sorted[k].second;
++            else
++              e[2 * k + 1] = (sorted[k].second - (at + 4)) & 0x7fffffffu;
++          }
++        obj.exidx = reinterpret_cast<uint32_t> (e);
++        obj.nexidx = n;
++      }
++  loaded_objects.push_back (obj);
++  last_base = base;
++  last_size = size;
++
++  // Constructors.
++  for (int i = 0; i < nsh; i++)
++    if (sh[i].sh_type == SHT_INIT_ARRAY)
++      {
++        typedef void (*ctor) ();
++        ctor *c = reinterpret_cast<ctor *> (mem + sec_off[i]);
++        int n = sh[i].sh_size / 4;
++        for (int k = 0; k < n; k++)
++          if (c[k] && reinterpret_cast<uint32_t> (c[k]) != 0xffffffffu)
++            c[k] ();
++      }
++
++  // Register the package's functions.
++  install_fcn install = nullptr;
++  for (int i = 1; i < nsyms; i++)
++    if ((syms[i].st_info >> 4) != STB_LOCAL && syms[i].st_shndx != SHN_UNDEF
++        && std::strcmp (strtab + syms[i].st_name, "riscos_forge_install") == 0)
++      install = reinterpret_cast<install_fcn> (base + sec_off[syms[i].st_shndx]
++                                               + syms[i].st_value);
++  if (! install)
++    error ("__forge_load__: %s has no riscos_forge_install", file.c_str ());
++
++  loaded_file& entry = loaded_files[file];
++  entry.install = install;
++  entry.installed = false;
++  return install_file (interp, entry);
++}
++
++// Install a loaded file's functions, noting what each name was before.
++static int
++install_file (interpreter& interp, loaded_file& entry)
++{
++  symbol_table& symtab = interp.get_symbol_table ();
++  std::map<std::string, octave_value> before;
++  for (const auto& nm : symtab.built_in_function_names ())
++    before[nm] = symtab.find_built_in_function (nm);
++  int n = entry.install (symtab);
++  entry.previous.clear ();
++  for (const auto& nm : symtab.built_in_function_names ())
++    {
++      octave_value now = symtab.find_built_in_function (nm);
++      auto b = before.find (nm);
++      if (b == before.end ())
++        entry.previous[nm] = octave_value ();
++      else if (b->second.is_defined () && now.is_defined ()
++               && b->second.function_value () != now.function_value ())
++        entry.previous[nm] = b->second;
++    }
++  entry.installed = true;
++  return n;
++}
++
++// pkg unload: take a loaded file's functions away again (the code stays
++// in memory; pkg load installs them again without reloading).
++static void
++uninstall_file (interpreter& interp, loaded_file& entry)
++{
++  if (! entry.installed)
++    return;
++  symbol_table& symtab = interp.get_symbol_table ();
++  for (const auto& p : entry.previous)
++    symtab.install_built_in_function (p.first, p.second);
++  entry.installed = false;
++}
++
++// Called when a folder is added to the load path: loads its ForgeCode.
++void
++riscos_forge_load_dir (interpreter& interp, const std::string& dir)
++{
++  std::string file = sys::file_ops::concat (dir, "ForgeCode");
++  if (sys::file_exists (file, false))
++    riscos_forge_load (interp, file);
++}
++
++// Called when a folder is taken off the load path: removes its functions.
++void
++riscos_forge_unload_dir (interpreter& interp, const std::string& dir)
++{
++  std::string file = sys::file_ops::concat (dir, "ForgeCode");
++  auto p = loaded_files.find (file);
++  if (p != loaded_files.end ())
++    uninstall_file (interp, p->second);
++}
++
++DEFMETHOD (__forge_load__, interp, args, ,
++           doc: /* -*- texinfo -*-
++@deftypefn {} {[@var{n}, @var{addr}, @var{size}] =} __forge_load__ (@var{file})
++RISC OS: load compiled Octave Forge package code from @var{file} and
++return the number of functions it registered.  @code{pkg load} does this
++for a package folder's @file{ForgeCode} file.
++@end deftypefn */)
++{
++  if (args.length () != 1)
++    print_usage ();
++  std::string file = args(0).xstring_value ("__forge_load__: FILE must be a string");
++  int n = riscos_forge_load (interp, sys::file_ops::tilde_expand (file));
++  // Second output: where the code went (address and size), for checking.
++  return ovl (n, static_cast<double> (last_base), static_cast<double> (last_size));
++}
++
++// Called by symbol_table's constructor (symtab.cc): this file isn't seen
++// by mk-builtins, so __forge_load__ is installed here.
++void
++riscos_install_forge_builtins (symbol_table& symtab)
++{
++  symtab.install_built_in_function
++    ("__forge_load__", octave_value (new octave_builtin
++      (F__forge_load__, "__forge_load__", "riscos-forge-load.cc",
++       "-*- texinfo -*-\n@deftypefn {} {[@var{n}, @var{addr}, @var{size}] =} __forge_load__ (@var{file})\n"
++       "RISC OS: load compiled Octave Forge package code from @var{file} and\n"
++       "return the number of functions it registered, and where the code was\n"
++       "put (address and size in bytes).  @code{pkg load} does for a package folder's @file{ForgeCode} file.\n@end deftypefn")));
++}
++
++OCTAVE_END_NAMESPACE(octave)
++
++#endif
+diff --git a/libinterp/corefcn/symtab.cc b/libinterp/corefcn/symtab.cc
+index 82a6154..910aa04 100644
+--- a/libinterp/corefcn/symtab.cc
++++ b/libinterp/corefcn/symtab.cc
+@@ -50,11 +50,22 @@
+ 
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
++#if defined (__riscos__)
++// RISC OS: installs __forge_load__, which loads Octave Forge packages'
++// compiled code (riscos-forge-load.cc).  Weak, so a build without it links.
++extern void riscos_install_forge_builtins (symbol_table&)
++  __attribute__ ((weak));
++#endif
++
+ symbol_table::symbol_table (interpreter& interp)
+   : m_interpreter (interp), m_fcn_table (), m_class_precedence_table (),
+     m_parent_map ()
+ {
+   install_builtins ();
++#if defined (__riscos__)
++  if (riscos_install_forge_builtins)
++    riscos_install_forge_builtins (*this);
++#endif
+ }
+ 
+ symbol_scope
+diff --git a/scripts/pkg/private/forge_packages.m b/scripts/pkg/private/forge_packages.m
+new file mode 100644
+index 0000000..b648113
+--- /dev/null
++++ b/scripts/pkg/private/forge_packages.m
+@@ -0,0 +1,62 @@
++########################################################################
++##
++## Copyright (C) 2026 The Octave Project Developers
++##
++## This file is part of Octave.
++##
++## Octave is free software: you can redistribute it and/or modify it
++## under the terms of the GNU General Public License as published by
++## the Free Software Foundation, either version 3 of the License, or
++## (at your option) any later version.
++##
++########################################################################
++
++## -*- texinfo -*-
++## @deftypefn {} {@var{pkgs} =} forge_packages ()
++## RISC OS: the packages in the Forge folder beside !Octave (both inside
++## a folder called Octave), or in the folder Octave$Forge names.  Each
++## package is a folder holding packinfo/DESCRIPTION; nothing needs
++## installing, so a package folder copied into Forge is listed at once.
++## Compiled functions are in the folder's ForgeCode file, which Octave
++## loads when the folder is added to the path (pkg load).
++## @end deftypefn
++
++function pkgs = forge_packages ()
++
++  pkgs = {};
++  if (exist ("__forge_load__") != 5)
++    return;
++  endif
++  forge = getenv ("Octave$Forge");
++  if (isempty (forge))
++    home = OCTAVE_HOME ();
++    while (numel (home) > 1 && home(end) == "/")
++      home(end) = [];
++    endwhile
++    forge = fullfile (fileparts (home), "Forge");
++  endif
++  if (! isfolder (forge))
++    return;
++  endif
++  lst = dir (forge);
++  for i = 1:numel (lst)
++    if (! lst(i).isdir || lst(i).name(1) == ".")
++      continue;
++    endif
++    pdir = fullfile (forge, lst(i).name);
++    dfile = fullfile (pdir, "packinfo", "DESCRIPTION");
++    if (! exist (dfile, "file"))
++      continue;
++    endif
++    try
++      desc = get_description (dfile);
++    catch err
++      warning ("pkg: ignoring Forge folder %s: %s", pdir, err.message);
++      continue;
++    end_try_catch
++    desc.dir = pdir;
++    desc.archprefix = pdir;
++    pkgs{end+1} = desc;
++  endfor
++
++endfunction
+diff --git a/scripts/pkg/private/installed_packages.m b/scripts/pkg/private/installed_packages.m
+index 68e4862..25a257b 100644
+--- a/scripts/pkg/private/installed_packages.m
++++ b/scripts/pkg/private/installed_packages.m
+@@ -46,6 +46,8 @@ function [out1, out2] = installed_packages (local_list, global_list, pkgname = {
+   catch
+     global_packages = {};
+   end_try_catch
++  ## RISC OS: the packages in the Forge folder (forge_packages.m).
++  global_packages = [global_packages(:)', forge_packages()];
+   installed_pkgs_lst = {local_packages{:}, global_packages{:}};
+ 
+   ## Eliminate duplicates in the installed package list.
+-- 
+2.43.0
+

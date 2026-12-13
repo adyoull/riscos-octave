@@ -1,22 +1,27 @@
 #!/bin/bash
-# 95-package.sh: assemble !Octave and zip it with RISC OS filetypes.
+# 95-package.sh: assemble the Octave folder (!Octave, and Forge beside it
+# with the Octave Forge packages) and zip it with RISC OS filetypes.
 set -e
 . "$(dirname "$0")/env.sh"
-V=${1:-11.3.0-riscos3}
-P=$W/out/package; A=$P/'!Octave'
+V=${1:-11.3.0-riscos4}
+P=$W/out/package; O=$P/Octave; A=$O/'!Octave'
 rm -rf $P; mkdir -p $A/lib
 cp -r $REPO/app/'!Octave'/. $A/
 cp $W/out/octave $A/octave,e1f
 cp $W/out/lib/libopenblas.so.0 $A/lib/libopenblas.so.0,e1f
 cp -r $W/out/share $A/share
-# Every file in share is text or data: type it Text (fff) unless it has a type.
-find $A/share -type f ! -name '*,???' -exec mv {} {},fff \;
+cp -r $W/out/Forge $O/Forge
+# A package's compiled code is data (Octave loads it).
+for f in $O/Forge/*/ForgeCode; do mv "$f" "$f,ffd"; done
+# Every other file in share and Forge is text or data: type it Text (fff)
+# unless it has a type.
+find $A/share $O/Forge -type f ! -name '*,???' -exec mv {} {},fff \;
 # Octave's class folders are named @x.  SparkFS would unpack @x as =x, but
 # UnixLib stores @ as _ and Octave on RISC OS reads _x back as @x, so the
 # zip must hold them as _x.
-find $A/share -depth -type d -name '@*' | while read d; do
+find $A/share $O/Forge -depth -type d -name '@*' | while read d; do
   mv "$d" "$(dirname "$d")/_$(basename "$d" | cut -c2-)"
 done
 cd $P
-python3 $RISCOS_DEVKIT/bin/mkrozip.py $W/out/Octave-$V.zip '!Octave'
+python3 $RISCOS_DEVKIT/bin/mkrozip.py $W/out/Octave-$V.zip Octave
 ls -l $W/out/Octave-$V.zip

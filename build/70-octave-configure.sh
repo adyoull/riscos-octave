@@ -10,7 +10,7 @@ F="-O2 -mfpu=vfpv3 -mfloat-abi=hard -fstack-clash-protection"
 $SRC/octave/configure --build=x86_64-pc-linux-gnu --host=$HOST \
   --prefix=/octave --disable-shared --enable-static --disable-64 --with-pic \
   --enable-threads=posix --disable-openmp --disable-docs --disable-java \
-  --disable-readline --disable-rapidjson --disable-hg-id \
+  --disable-readline --disable-hg-id \
   --with-sepchar=";" \
   --without-qt --without-fltk --without-x \
   --without-framework-carbon --without-framework-opengl \
@@ -41,4 +41,7 @@ $SRC/octave/configure --build=x86_64-pc-linux-gnu --host=$HOST \
 # gl2ps's link test can't pass (its GL calls come from EGL at run time), so
 # say it's there; 80-octave-build.sh links -lgl2ps.
 sed -i 's#/\* \#undef HAVE_GL2PS_H \*/#\#define HAVE_GL2PS_H 1#; s#/\* \#undef HAVE_GL2PSLINEJOIN \*/#\#define HAVE_GL2PSLINEJOIN 1#' config.h
+# RapidJSON (jsonencode/jsondecode) is header-only, in $SYS/include
+# (66-rapidjson.sh); make sure configure's result says so.
+sed -i 's#/\* \#undef HAVE_RAPIDJSON \*/#\#define HAVE_RAPIDJSON 1#; s#/\* \#undef HAVE_RAPIDJSON_PRETTYWRITER \*/#\#define HAVE_RAPIDJSON_PRETTYWRITER 1#' config.h
 echo "configured in $B"

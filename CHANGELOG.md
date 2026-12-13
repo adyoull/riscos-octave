@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased (next: 11.3.0-riscos4)
+New:
+- **Octave Forge packages**, compiled code included: control 4.3.0 (with SLICOT), signal 1.4.9, statistics 2.1.4, optim 1.6.3, image 2.20.2, io 2.7.2, struct 1.0.18 and datatypes 1.6.3. They live in a `Forge` folder beside `!Octave` (both in a folder called `Octave`); `pkg list` finds them with no install step, and `pkg load` loads a package's compiled functions with Octave's own loader (no `dlopen`). Packages are stamped with the Octave API version, so they work with every build of the same Octave version. `pkg unload` removes a package's functions.
+- **`jsonencode` and `jsondecode`**, through RapidJSON.
+- datatypes' `datetime` takes the time zone from `Octave$TimeZone`, else from the RISC OS territory (Europe/London for the UK).
+
 ## 11.3.0-riscos3 (12 December 2026)
 Fixes:
 - **The zip now unpacks correctly with SparkFS.** Octave's class folders (such as `@inline`) came out of SparkFS as `=inline`, and Octave then failed at start-up with "'fobj' undefined" errors. They are now in the zip as `_inline`, the name UnixLib and Octave on RISC OS use. This affected the riscos1 and riscos2 zips.
