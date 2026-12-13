@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos5, 13 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos6, 13 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -49,10 +49,13 @@ What you get
     into Forge.
   - Side by side (icon bar menu): your script in its editor down the
     left, the figures top right, the console and Workspace below them.
-  - edit, New and the Files window open scripts in StrongED when the
-    Filer has seen it.  An Octave colouring mode for StrongED comes in
-    StrongED.Octave here; the first time Octave starts it copies it into
-    StrongED's user modes if it isn't there (it never replaces one).
+  - edit, New and the Files window open scripts in your text editor:
+    choose Automatic, StrongED, Zap or Edit with Editor on the console's
+    menu.  An Octave colouring mode for StrongED comes in StrongED.Octave
+    here; the first time Octave starts it copies it into StrongED's user
+    modes if it isn't there (it never replaces one).
+  - Start Octave here, on the Files window's menu, makes Octave start in
+    that folder.  Choices are kept in <Choices$Write>.Octave.Choices.
   - jsonencode and jsondecode.
   - publish, help and doc; zip, tar and friends through SparkFS.
   - Examples: a climate study's data, complex numbers, signals, a

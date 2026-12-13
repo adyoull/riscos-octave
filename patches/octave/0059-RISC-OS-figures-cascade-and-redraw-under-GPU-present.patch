@@ -1,0 +1,460 @@
+From 29d0d9bdf46ef7b626401605178b06f1cc6313d9 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 17:00:00 +0000
+Subject: [PATCH] RISC OS: figures cascade and redraw under GPU present; editor
+ and start folder choices
+
+From Jean-Michel Bruck's report on riscos5:
+- New figures all asked for Octave's default position, and RISC OS does
+  not cascade windows, so a script's figures sat exactly on top of each
+  other.  Each new one now steps down and right of an open figure already
+  there (and its position property follows).
+- With GPU present (V3D through RISC3D) only the figure surface drawn
+  last keeps its picture; the others came back black when uncovered.
+  Such a figure is now drawn again after its redraw.
+- Editor choice on the console's menu (Automatic, StrongED, Zap, Edit),
+  or Octave$Editor: edit and New give the file to that editor if it is
+  running, else start it from NAME$Dir or NAME$BootDir.
+- "Start Octave here" on the Files window's menu (or Octave$StartDir):
+  Octave starts in that folder.
+- The choices are kept in <Choices$Write>.Octave.Choices
+  (riscos_wimp::get_choice / set_choice).
+---
+ libinterp/corefcn/riscos-desktop.cc | 123 ++++++++++++++++++++++++----
+ libinterp/corefcn/riscos-toolkit.cc |  83 +++++++++++++++++++
+ liboctave/util/riscos-filer.cc      |  11 ++-
+ liboctave/util/riscos-wimp.cc       |  66 +++++++++++++++
+ liboctave/util/riscos-wimp.h        |   7 ++
+ 5 files changed, 274 insertions(+), 16 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index f4654e0..b4fcbba 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -119,6 +119,21 @@ running_task (const std::string& name)
+   return 0;
+ }
+ 
++// Give a running program a file to open (Message_DataOpen to its task).
++static bool
++send_data_open (int task, const char *ro)
++{
++  if (! task)
++    return false;
++  int m[64];
++  std::memset (m, 0, sizeof (m));
++  m[4] = 5;                                    // Message_DataOpen
++  m[10] = 0xFFF;
++  std::snprintf (reinterpret_cast<char *> (&m[11]), 200, "%s", ro);
++  m[0] = (44 + static_cast<int> (std::strlen (ro)) + 4) & ~3;
++  return ! _swix (Wimp_SendMessage, _INR (0, 2), 17, m, task);
++}
++
+ // Open a text file in the user's text editor: the one that set
+ // Alias$@EditType_FFF (StrongED does), as RISC OS's "edit" convention
+ // has it, since the editor that runs Text files (Alias$@RunType_FFF) is
+@@ -130,6 +145,37 @@ editor_open (const std::string& unix_path)
+   int ftype = 0;
+   if (! __riscosify_std (unix_path.c_str (), 0, ro, sizeof (ro), &ftype))
+     return;
++
++  // An editor chosen on the console's menu (or Octave$Editor): give it the
++  // file if it's running, else start it from where the Filer saw it.
++  std::string choice;
++  if (const char *e = std::getenv ("Octave$Editor"))
++    choice = e;
++  if (choice.empty ())
++    choice = riscos_wimp::get_choice ("editor");
++  if (! choice.empty () && choice != "Automatic")
++    {
++      if (send_data_open (running_task (choice), ro))
++        return;
++      // Where the Filer saw it: NAME$Dir (StrongED, Zap), or NAME$BootDir
++      // (Edit, in ROM).
++      for (const char *suffix : { "$Dir", "$BootDir" })
++        {
++          char dir[512];
++          int dlen = 0;
++          std::string var = choice + suffix;
++          if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), var.c_str (),
++                       dir, sizeof (dir) - 1, 0, 3, &dlen) && dlen > 0)
++            {
++              std::string cmd = "Run " + std::string (dir, dlen) + ".!Run "
++                                + ro;
++              _swix (Wimp_StartTask, _IN (0), cmd.c_str ());
++              return;
++            }
++        }
++      // Not seen by the Filer: fall back to the automatic choice.
++    }
++
+   char alias[512];
+   int len = 0;
+   if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "Alias$@EditType_FFF",
+@@ -149,18 +195,8 @@ editor_open (const std::string& unix_path)
+           std::string app = cmd.substr (bang + 1, end == std::string::npos
+                                                   ? std::string::npos
+                                                   : end - bang - 1);
+-          int task = running_task (app);
+-          if (task)
+-            {
+-              int m[64];
+-              std::memset (m, 0, sizeof (m));
+-              m[4] = 5;                        // Message_DataOpen
+-              m[10] = 0xFFF;
+-              std::snprintf (reinterpret_cast<char *> (&m[11]), 200, "%s", ro);
+-              m[0] = (44 + static_cast<int> (std::strlen (ro)) + 4) & ~3;
+-              if (! _swix (Wimp_SendMessage, _INR (0, 2), 17, m, task))
+-                return;
+-            }
++          if (send_data_open (running_task (app), ro))
++            return;
+         }
+       std::size_t p = cmd.find ("%*0");
+       if (p != std::string::npos)
+@@ -1608,12 +1644,37 @@ private:
+       field ("Run script", "Script", ""),
+       field ("Help on", "Function", ""),
+       field ("Documentation", "Topic", "", false, true),
++      editor_menu (),
+       item ("Workspace"),
+       item ("History"),
+       item ("Files")
+     };
+   }
+ 
++  // Editor > Automatic (the editor the Filer would use for edit), or a
++  // particular one, for edit and New.  Kept in the choices.
++  static const std::vector<std::string>& editors ()
++  {
++    static const std::vector<std::string> e
++      = { "Automatic", "StrongED", "Zap", "Edit" };
++    return e;
++  }
++
++  riscos_wimp::menu_item editor_menu ()
++  {
++    std::string cur = riscos_wimp::get_choice ("editor");
++    if (cur.empty ())
++      cur = "Automatic";
++    riscos_wimp::menu_item m = item ("Editor", false, true);
++    for (const std::string& e : editors ())
++      {
++        riscos_wimp::menu_item i = item (e);
++        i.ticked = (e == cur);
++        m.sub.push_back (i);
++      }
++    return m;
++  }
++
+   void console_action (const std::vector<int>& p, const std::string& w)
+   {
+     switch (p[0])
+@@ -1626,9 +1687,14 @@ private:
+       case 5: if (! w.empty ()) run ("run (" + quote (w) + ")"); break;
+       case 6: if (! w.empty ()) run ("help " + w); break;
+       case 7: show_documentation (w); break;
+-      case 8: show_workspace (); break;
+-      case 9: show_command_history (); break;
+-      case 10: show_file_browser (); break;
++      case 8:
++        if (p.size () > 1 && p[1] >= 0
++            && p[1] < static_cast<int> (editors ().size ()))
++          riscos_wimp::set_choice ("editor", p[1] ? editors ()[p[1]] : "");
++        break;
++      case 9: show_workspace (); break;
++      case 10: show_command_history (); break;
++      case 11: show_file_browser (); break;
+       }
+   }
+ 
+@@ -1775,6 +1841,33 @@ the interpreter (workspace, history and file windows).
+     return ovl ();
+   done = true;
+ 
++  // The start-up folder: Octave$StartDir, else the one chosen with
++  // "Start Octave here" in the Files window, if it's still there.
++  {
++    std::string dir;
++    if (const char *e = std::getenv ("Octave$StartDir"))
++      dir = e;
++    if (dir.empty ())
++      dir = riscos_wimp::get_choice ("start-folder");
++    if (! dir.empty () && dir[0] != '/' && dir.find (':') != std::string::npos)
++      {
++        char ux[1024];                         // a RISC OS name
++        if (__unixify_std (dir.c_str (), ux, sizeof (ux), 0x1000))
++          dir = ux;
++      }
++    if (! dir.empty () && sys::dir_exists (dir))
++      {
++        try
++          {
++            interp.chdir (dir);
++          }
++        catch (const execution_exception&)
++          {
++            interp.recover_from_exception ();
++          }
++      }
++  }
++
+   auto ev = std::make_shared<riscos_events> (interp);
+   ev->create_windows ();
+ 
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 9f373c9..46ab3c8 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -1549,6 +1549,31 @@ mouse_click (double h, fig_window& fw, int *block)
+     start_drag (h, px, py, false);
+ }
+ 
++// The figure surface drawn last, and whether frames go to the screen by
++// GPU present (V3D through RISC3D, EGL$Present not 0): then a figure that
++// wasn't drawn last has lost its picture.
++static EGLSurface s_last_drawn = EGL_NO_SURFACE;
++static std::string s_gl_renderer;
++
++static bool
++gpu_present ()
++{
++  if (s_gl_renderer.find ("V3D") == std::string::npos)
++    return false;
++  char v[16];
++  int len = 0;
++  if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "EGL$Present", v,
++               sizeof (v) - 1, 0, 3, &len) && len > 0)
++    {
++      v[len] = 0;
++      if (v[0] == '0')
++        return false;
++    }
++  return true;
++}
++
++static void draw_window_gl (double h, fig_window& fw);
++
+ static bool
+ window_event (double h, int reason, int *block)
+ {
+@@ -1577,6 +1602,13 @@ window_event (double h, int reason, int *block)
+         }
+       else if (fw.drawn_w == 0)
+         fw.dirty = true;
++      else if (fw.surface != s_last_drawn && gpu_present ())
++        {
++          // With GPU present (the Pi's V3D) only the surface drawn last
++          // keeps its picture: the others come back black when uncovered,
++          // so draw this one again between commands.
++          fw.dirty = true;
++        }
+       return true;
+ 
+     case 2:                                    // Open_Window_Request
+@@ -1669,6 +1701,46 @@ create_window (double h, const figure::properties& fp)
+   int area[4];
+   visible_area (fp, area, want_bar ? k_fig_bar : 0);
+ 
++  // New figures all ask for the same place (Octave's default position),
++  // and RISC OS doesn't cascade windows, so a script's figures would sit
++  // exactly on top of each other: step each one down and right of an
++  // open figure already there, as the Filer does.
++  {
++    int dx = 0, dy = 0;
++    for (int tries = 0; tries < 12; tries++)
++      {
++        bool taken = false;
++        for (auto& kv : s_figs)
++          {
++            if (kv.first == h || ! kv.second.handle || ! kv.second.open)
++              continue;
++            int st[10];
++            st[0] = kv.second.handle;
++            if (_swix (Wimp_GetWindowState, _INR (1, 2), st, 0))
++              continue;
++            if (std::abs (st[1] - (area[0] + dx)) < 16
++                && std::abs (st[4] - (area[3] - dy)) < 16)
++              taken = true;
++          }
++        if (! taken)
++          break;
++        dx += 48;
++        dy += 48;
++      }
++    if (dx && area[1] - dy > 136)
++      {
++        area[0] += dx; area[2] += dx;
++        area[1] -= dy; area[3] -= dy;
++        int xo = riscos_wimp::x_os_per_pixel ();
++        int yo = riscos_wimp::y_os_per_pixel ();
++        fw.new_w = (area[2] - area[0]) / xo;
++        fw.new_h = (area[3] - area[1] - (want_bar ? k_fig_bar : 0)) / yo;
++        fw.new_x = area[0] / xo + 1;
++        fw.new_y = area[1] / yo + 1;
++        fw.resized = true;
++      }
++  }
++
+   // A window with the toolbar is never narrower than the bar, or its
+   // right-hand buttons are cut off (a small figure, such as a waitbar's).
+   int min_w = 128;
+@@ -2904,6 +2976,14 @@ destroy_window (double h)
+ 
+ static void
+ draw_window (double h, fig_window& fw)
++{
++  draw_window_gl (h, fw);
++  if (fw.surface != EGL_NO_SURFACE && fw.drawn_w)
++    s_last_drawn = fw.surface;
++}
++
++static void
++draw_window_gl (double h, fig_window& fw)
+ {
+   if (! fw.open || fw.surface == EGL_NO_SURFACE)
+     return;
+@@ -2918,6 +2998,9 @@ draw_window (double h, fig_window& fw)
+     riscos_wimp::debug_log ("draw_window " + std::to_string (h));
+   riscos_egl& egl = riscos_egl::instance ();
+   egl.make_current (fw.surface);
++  if (s_gl_renderer.empty ())
++    if (const GLubyte *r = riscos_gl_functions ().glGetString (GL_RENDERER))
++      s_gl_renderer = reinterpret_cast<const char *> (r);
+   int w = 0, hh = 0;
+   egl.size (fw.surface, w, hh);
+   hh -= bar_pixels (fw);                       // the toolbar covers the top
+diff --git a/liboctave/util/riscos-filer.cc b/liboctave/util/riscos-filer.cc
+index 31903f9..1dc00e8 100644
+--- a/liboctave/util/riscos-filer.cc
++++ b/liboctave/util/riscos-filer.cc
+@@ -806,7 +806,9 @@ build_menu ()
+     field ("New directory", "Name", "Directory", false, true),
+     mi ("Open parent"),
+     mi ("Open in Filer"),
+-    mi ("Refresh")
++    mi ("Refresh", false, true),
++    mi ("Start Octave here", false, false,
++        ! s_dir.empty () && riscos_wimp::get_choice ("start-folder") == s_dir)
+   };
+ }
+ 
+@@ -893,6 +895,13 @@ menu_action (const std::vector<int>& p, const std::string& w)
+       }
+       break;
+     case 8: refresh (); break;
++    case 9:
++      // Octave starts in this folder from now on (click again: as before)
++      if (riscos_wimp::get_choice ("start-folder") == s_dir)
++        riscos_wimp::set_choice ("start-folder", "");
++      else
++        riscos_wimp::set_choice ("start-folder", s_dir);
++      break;
+     }
+ }
+ 
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 563ee36..958bdb7 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -3663,6 +3663,70 @@ show_dialog_result (const dialog_spec& spec,
+   return true;
+ }
+ 
++static const char s_choices_file[] = "/<Choices$Write>/Octave/Choices";
++
++static std::vector<std::pair<std::string, std::string>>
++read_choices ()
++{
++  std::vector<std::pair<std::string, std::string>> kv;
++  if (std::FILE *f = std::fopen (s_choices_file, "r"))
++    {
++      char line[1100];
++      while (std::fgets (line, sizeof (line), f))
++        {
++          std::string l (line);
++          while (! l.empty () && (l.back () == '\n' || l.back () == '\r'))
++            l.pop_back ();
++          std::size_t sp = l.find (' ');
++          if (l.empty () || l[0] == '#' || sp == std::string::npos)
++            continue;
++          kv.push_back ({ l.substr (0, sp), l.substr (sp + 1) });
++        }
++      std::fclose (f);
++    }
++  return kv;
++}
++
++std::string
++get_choice (const std::string& key)
++{
++  for (const auto& p : read_choices ())
++    if (p.first == key)
++      return p.second;
++  return "";
++}
++
++void
++set_choice (const std::string& key, const std::string& value)
++{
++  auto kv = read_choices ();
++  bool found = false;
++  for (auto it = kv.begin (); it != kv.end (); )
++    if (it->first == key)
++      {
++        if (value.empty () || found)
++          it = kv.erase (it);
++        else
++          {
++            it->second = value;
++            found = true;
++            ++it;
++          }
++      }
++    else
++      ++it;
++  if (! found && ! value.empty ())
++    kv.push_back ({ key, value });
++  _swix (OS_File, _INR (0, 1) | _IN (4), 8, "<Choices$Write>.Octave", 0);
++  if (std::FILE *f = std::fopen (s_choices_file, "w"))
++    {
++      std::fputs ("# Octave's choices\n", f);
++      for (const auto& p : kv)
++        std::fprintf (f, "%s %s\n", p.first.c_str (), p.second.c_str ());
++      std::fclose (f);
++    }
++}
++
+ void
+ set_save_target (int handle, const std::function<std::string ()>& folder)
+ {
+@@ -3941,6 +4005,8 @@ bool show_dialog (const dialog_spec&, const std::function<void (int)>&) { return
+ bool show_dialog_result (const dialog_spec&, const std::function<void (const dialog_result&)>&) { return false; }
+ void send_data_load (const dialog_result&, const std::string&) { }
+ void set_save_target (int, const std::function<std::string ()>&) { }
++std::string get_choice (const std::string&) { return ""; }
++void set_choice (const std::string&, const std::string&) { }
+ void set_command_line (const std::string&) { }
+ bool has_selection () { return false; }
+ void copy_selection () { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index ef8e26e..724719b 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -86,6 +86,13 @@ extern OCTAVE_API bool tracking ();   // a track_drag is under way
+ // true when handled.
+ extern OCTAVE_API void add_message_hook (const std::function<bool (int *)>& f);
+ 
++// Octave's choices, kept as "key value" lines in
++// <Choices$Write>.Octave.Choices: "" when not set.  set_choice with an
++// empty value removes the key.
++extern OCTAVE_API std::string get_choice (const std::string& key);
++extern OCTAVE_API void set_choice (const std::string& key,
++                                   const std::string& value);
++
+ // A window of ours that a save box's icon can be dropped on (the Files
+ // window): FOLDER gives the Unix folder the file goes in.
+ extern OCTAVE_API void set_save_target (int handle,
+-- 
+2.43.0
+

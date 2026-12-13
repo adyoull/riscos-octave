@@ -3,7 +3,7 @@
 # with the Octave Forge packages) and zip it with RISC OS filetypes.
 set -e
 . "$(dirname "$0")/env.sh"
-V=${1:-11.3.0-riscos5}
+V=${1:-11.3.0-riscos6}
 P=$W/out/package; O=$P/Octave; A=$O/'!Octave'
 rm -rf $P; mkdir -p $A/lib
 cp -r $REPO/app/'!Octave'/. $A/

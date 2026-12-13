@@ -37,6 +37,9 @@ Not yet working:
 | ![Side by side: a script in StrongED with the Octave mode, its figure, the console and the Workspace](screenshots/side-by-side.png) |
 |---|
 
+| ![A figure saved as a Draw file, open in Draw with its title selected](screenshots/draw-figure.png) | ![The figure's save box: Draw, Sprite, PNG, JPEG, PDF, SVG, EPS](screenshots/save-box.png) |
+|---|---|
+
 ## Octave Forge packages
 The zip holds a folder called `Octave` with `!Octave` and `Forge` side by side. Each folder in `Forge` is a package. Nothing needs installing: `pkg list` shows what is there, and
 

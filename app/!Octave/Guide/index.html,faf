@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos5</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos6</span>
 </div>
 </header>
 <main>
@@ -213,12 +213,13 @@ octave:3&gt; plot (x, sin (x))</pre>
 <p>Drag across text to select it, double-click to select a word, click with Adjust to extend the selection. Pasting several lines runs them one after another, as if you'd typed them. You can type the next command while Octave is still busy: it runs when Octave is ready.</p>
 <h4>The console's menu</h4>
 <figure><img src="images/console-menu.png" alt="The console menu"><figcaption>Menu over the console.</figcaption></figure>
-<p><b>Change folder</b>, <b>Run script</b>, <b>Help on</b> and <b>Documentation</b> each lead to a box: type a folder, a script's name, or the name of a function, and press <kbd>Return</kbd>.</p>
+<p><b>Change folder</b>, <b>Run script</b>, <b>Help on</b> and <b>Documentation</b> each lead to a box: type a folder, a script's name, or the name of a function, and press <kbd>Return</kbd>. <b>Editor</b> chooses the text editor for scripts (<a href="#ch6">Chapter 6</a>).</p>
 
 <h3 class="chapter" id="ch5"><span>5</span> The Files, Workspace and History windows</h3>
 <h4>The Files window</h4>
 <p>The Files window shows the current folder, and works like a Filer window: double-click a folder to go into it (Octave's current folder follows), double-click a script to edit it, double-click a <code>.mat</code> file to load its variables. Anything else opens as it would from the Filer. You can drag files out of it to the Filer, and into it from the Filer to copy them there.</p>
-<figure><img src="images/files-menu.png" alt="The Files window and its menu"><figcaption>The Files window with its menu: Display (large icons, small icons, full info, and four ways to sort), the File submenu for the selected file, New script, New directory, Open parent, Open in Filer and Refresh.</figcaption></figure>
+<p><b>Start Octave here</b>, at the bottom of its menu, makes Octave start in the folder it's showing, from the next time on: keep your work in a folder of its own (an <code>OctaveStudies</code> folder, say) and Octave opens there. It's ticked when you're in that folder; choose it again to go back to starting where Octave was run from.</p>
+<figure><img src="images/files-menu.png" alt="The Files window and its menu"><figcaption>The Files window with its menu: Display (large icons, small icons, full info, and four ways to sort), the File submenu for the selected file, New script, New directory, Open parent, Open in Filer, Refresh and Start Octave here.</figcaption></figure>
 <div class="box tech"><b class="label">TECHNICAL STUFF</b>RISC OS writes <code>study/m</code> where Unix writes <code>study.m</code>. Octave uses the Unix spelling inside (paths such as <code>/IXFS::ROL.$/riscos/HardDisc4</code>), and the Files window shows the RISC OS one. Type either in the folder box.</div>
 <h4>The Workspace window</h4>
 <p>The Workspace window lists your <b>variables</b>: the named values Octave is keeping, with their class, size and a peek at their value. Double-click one to open it in the variable editor (<a href="#ch19">Chapter 19</a>). Its menu renames, copies, deletes, plots and saves them.</p>
@@ -236,7 +237,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 </ul>
 <div class="box tip"><b class="label">TIP</b>Lines starting with <code>%%</code> divide a script into <b>sections</b> with headings. A study's script is made of them (<a href="#ch12">Chapter 12</a>), and a report shows each section under its heading.</div>
 <h4>Scripts in StrongED</h4>
-<p><code>edit name</code>, <b>New</b> and a double-click in the Files window all open scripts in <b>StrongED</b> when the Filer has seen it, even if another editor was started later. Without StrongED they open in Edit.</p>
+<p><code>edit name</code>, <b>New</b> and a double-click in the Files window open scripts in your text editor. To begin with that's the editor RISC OS uses for editing text files, the one that registered itself last (StrongED and Zap both do when the Filer sees them); without either, Edit. To choose one, use <b>Editor</b> on the console's menu: <b>Automatic</b> (as just described), <b>StrongED</b>, <b>Zap</b> or <b>Edit</b>. Octave remembers the choice. If the editor is already running it gets the file; if not, Octave starts it, as long as the Filer has seen it since the machine started.</p>
 <p>Octave comes with a StrongED <b>mode</b> for its scripts, called Octave. When Octave starts, it copies the mode into StrongED's own choices if it isn't there yet, so files ending <code>/m</code> open with it from then on. If StrongED was already running, quit it and load it again to pick up the new mode. The mode is in <code>!Octave.StrongED.Octave</code> if you want to copy it by hand.</p>
 <figure><img src="images/stronged-colours.png" alt="A script in StrongED with the Octave mode"><figcaption>A script in StrongED with the Octave mode.</figcaption></figure>
 <table>
@@ -503,7 +504,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <h2 class="part" id="part5">Part V: Going Further<small>Figures, help, and what's still to come</small></h2>
 
 <h3 class="chapter" id="ch17"><span>17</span> Figures in depth</h3>
-<p>Any plotting command makes a figure: <code>plot</code>, <code>bar</code>, <code>hist</code>, <code>scatter</code>, <code>surf</code>, <code>mesh</code>, <code>contour</code> and dozens more. Figures are drawn by RISC3D and redrawn whenever they change.</p>
+<p>Any plotting command makes a figure: <code>plot</code>, <code>bar</code>, <code>hist</code>, <code>scatter</code>, <code>surf</code>, <code>mesh</code>, <code>contour</code> and dozens more. Figures are drawn by RISC3D and redrawn whenever they change. <code>figure</code> makes another; each new one opens a little below and to the right of the one before, so a script that draws several leaves them stepped like a pile of cards, with every title bar showing.</p>
 <h4>The mouse in a figure</h4>
 <table>
 <tr><th>Do</th><th>Does</th></tr>
@@ -518,6 +519,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <h4>Saving a figure: Draw, Sprite and the rest</h4>
 <p>Choose <b>Save as...</b> from the figure's menu for a RISC OS save box. Pick a format from the list, and the file icon changes to match; then drag the icon to a Filer window, onto Octave's Files window, or straight into a program that's running (drop a Draw file into a Draw window, or a sprite into Paint), or type a name and click <b>Save</b>. The box remembers the format you used last.</p>
 <figure><img src="images/save-box.png" alt="The figure's save box"><figcaption>Save as... with Draw file chosen. Drag the icon where you want the file.</figcaption></figure>
+<figure><img src="images/draw-figure.png" alt="A figure as a Draw file, in Draw"><figcaption>A surface saved as a Draw file and opened in Draw: the title is a text object you can select, move or retype.</figcaption></figure>
 <table>
 <tr><th>Format</th><th>What you get</th></tr>
 <tr><td>Draw file</td><td>Lines, surfaces and text as Draw objects, in RISC OS fonts (Homerton, Trinity, Corpus): load it into Draw to change a colour, move a label or add notes, and it prints sharp at any size. Pictures (<code>image</code>, <code>imagesc</code>) come as sprites inside it.</td></tr>

@@ -1,5 +1,14 @@
 # Changes
 
+## 11.3.0-riscos6 (13 December 2026)
+From the first reports on riscos5:
+- **Figures no longer go black** when they're uncovered on a Raspberry Pi with GPU present: a figure that wasn't the last one drawn is drawn again.
+- **New figures cascade**: each opens a little below and right of the last, instead of exactly on top of it.
+- **Choose your editor**: Editor on the console's menu (Automatic, StrongED, Zap, Edit) decides where `edit` and New open scripts. If the editor is running it gets the file.
+- **Choose where Octave starts**: Start Octave here, on the Files window's menu, makes Octave start in that folder.
+- Choices are kept in `<Choices$Write>.Octave.Choices`. `Octave$Editor` and `Octave$StartDir` override them.
+- The Draw export screenshot that the riscos5 notes and forum post showed is now in the repository.
+
 ## 11.3.0-riscos5 (13 December 2026)
 New:
 - **Side by side**, on the icon bar menu: your script in its editor down the left of the screen, the figures top right (the current one in front), and the console and Workspace below them, so you can see the code, its variables and its output together.
