@@ -1,0 +1,215 @@
+From a5dda1d74322e100209a41a430d9b316488bdeb2 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 12:11:55 +0200
+Subject: [PATCH] RISC OS: figures redraw under GPU present; Reset view; scroll
+ bar; LF keys
+
+From Jean-Michel Bruck's report on riscos6:
+- With GPU present a figure redrawn by the Wimp (after a control or menu
+  over it) could show an older frame: every redraw of a figure now draws
+  it again between commands, not only one that wasn't drawn last.
+- Reset view goes back to how each axes was before the mouse first
+  turned, zoomed or moved it (view and limits; a turned 2-D plot goes
+  back to 2-D), not just view 3 and axis auto.
+- Dragging the figure's scroll bar no longer zooms by a huge factor
+  ("data values greater than float capacity"): only small wheel steps
+  with no button held zoom; the bar's arrows zoom round the middle.
+- Key 10 ends a line like Return, so StrongED's Send block to caret
+  runs each line.
+---
+ libinterp/corefcn/riscos-toolkit.cc | 95 ++++++++++++++++++++++++++---
+ liboctave/util/riscos-wimp.cc       |  4 +-
+ 2 files changed, 88 insertions(+), 11 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 46ab3c8..63db82f 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -574,6 +574,36 @@ is_3d (const graphics_object& ax)
+   return v.numel () >= 2 && ! (v(0) == 0 && v(1) == 90);
+ }
+ 
++// How each axes looked before the mouse first rotated, zoomed or panned
++// it: Reset view goes back to that (a 2-D plot that was rotated goes back
++// to 2-D, and limits a script set stay set).
++struct home_view
++{
++  Matrix view;
++  Matrix lim[3];
++  std::string mode[3];
++};
++static std::map<double, home_view> s_home;
++
++static void
++remember_home (const graphics_object& ax)
++{
++  if (! ax)
++    return;
++  double hax = ax.get_handle ().value ();
++  if (s_home.count (hax))
++    return;
++  static const char *const lims[3] = { "xlim", "ylim", "zlim" };
++  home_view hv;
++  hv.view = ax.get ("view").matrix_value ();
++  for (int i = 0; i < 3; i++)
++    {
++      hv.lim[i] = ax.get (lims[i]).matrix_value ();
++      hv.mode[i] = ax.get (std::string (lims[i]) + "mode").string_value ();
++    }
++  s_home[hax] = hv;
++}
++
+ static std::string
+ mouse_mode (double h)
+ {
+@@ -604,6 +634,7 @@ start_drag (double h, double px, double py, bool rotate)
+   graphics_object ax = axes_at (h, px, py);
+   if (! ax)
+     return;
++  remember_home (ax);
+   double hax = ax.get_handle ().value ();
+   auto last = std::make_shared<std::pair<double, double>> (px, py);
+   riscos_wimp::track_drag ([h, hax, last, rotate] (int sx, int sy)
+@@ -639,6 +670,7 @@ zoom_at (double h, double px, double py, double factor)
+   graphics_object ax = axes_at (h, px, py);
+   if (! ax)
+     return;
++  remember_home (ax);
+   axes::properties& ap = dynamic_cast<axes::properties&> (ax.get_properties ());
+   try
+     {
+@@ -722,6 +754,21 @@ reset_view (double hax)
+     {
+       gh_manager& gm = __get_gh_manager__ ();
+       graphics_object a = gm.get_object (graphics_handle (hax));
++      auto it = s_home.find (hax);
++      if (a && it != s_home.end ())
++        {
++          static const char *const lims[3] = { "xlim", "ylim", "zlim" };
++          const home_view& hv = it->second;
++          interp.feval ("view", ovl (hax, hv.view));
++          for (int i = 0; i < 3; i++)
++            if (hv.mode[i] == "manual")
++              interp.feval ("set", ovl (hax, lims[i], hv.lim[i]));
++            else
++              interp.feval ("set", ovl (hax, std::string (lims[i]) + "mode",
++                                        "auto"));
++          s_home.erase (it);
++          return;
++        }
+       if (a && is_3d (a))
+         interp.feval ("view", ovl (hax, 3));
+       interp.feval ("axis", ovl (hax, "auto"));
+@@ -1502,6 +1549,7 @@ mouse_click (double h, fig_window& fw, int *block)
+       // Zoom on release without movement, as Qt; a drag instead pans
+       // (Adjust) or does nothing (Select).
+       bool adjust = (b & 0x100) != 0;
++      remember_home (axes_at (h, px, py));
+       auto moved = std::make_shared<bool> (false);
+       auto last = std::make_shared<std::pair<double, double>> (px, py);
+       int sx0 = sx, sy0 = sy;
+@@ -1574,6 +1622,23 @@ gpu_present ()
+ 
+ static void draw_window_gl (double h, fig_window& fw);
+ 
++// Whether the pointer (Wimp_GetPointerInfo block PTR) is over the
++// figure's own picture (not its scroll bar or toolbar), and where.
++static bool
++over_plot (const fig_window& fw, const int *ptr, double& px, double& py)
++{
++  if (ptr[3] != fw.handle || ! to_pixels (fw, ptr[0], ptr[1], px, py))
++    return false;
++  return px >= 0 && py >= 0 && px < fw.drawn_w && py < fw.drawn_h;
++}
++
++static void
++plot_centre (const fig_window& fw, double& px, double& py)
++{
++  px = fw.drawn_w / 2.0;
++  py = fw.drawn_h / 2.0;
++}
++
+ static bool
+ window_event (double h, int reason, int *block)
+ {
+@@ -1602,11 +1667,13 @@ window_event (double h, int reason, int *block)
+         }
+       else if (fw.drawn_w == 0)
+         fw.dirty = true;
+-      else if (fw.surface != s_last_drawn && gpu_present ())
++      else if (gpu_present ())
+         {
+-          // With GPU present (the Pi's V3D) only the surface drawn last
+-          // keeps its picture: the others come back black when uncovered,
+-          // so draw this one again between commands.
++          // With GPU present (the Pi's V3D) what the Wimp redraws isn't
++          // the picture last drawn: a figure that wasn't drawn last comes
++          // back black, and one that was can come back as an older frame
++          // (after a control or menu over it is redrawn).  So draw it
++          // again between commands.
+           fw.dirty = true;
+         }
+       return true;
+@@ -1616,8 +1683,11 @@ window_event (double h, int reason, int *block)
+         // The wheel comes as a request to scroll (RISC OS 5 scrolls a
+         // window with scroll bars itself): a notch is about 160 OS units,
+         // over two or three requests.  Up zooms in, round the pointer.
++        // Dragging the scroll bar comes the same way, with a button held
++        // and much bigger offsets: that does nothing.
+         int scroll_y = block[6];
+-        if (scroll_y != 0 && riscos_wimp::reading ())
++        if (scroll_y != 0 && std::abs (scroll_y) <= 480
++            && riscos_wimp::reading ())
+           {
+             int cur[10];
+             cur[0] = block[0];
+@@ -1628,8 +1698,12 @@ window_event (double h, int reason, int *block)
+                 int ptr[5];
+                 _swix (Wimp_GetPointerInfo, _IN (1), ptr);
+                 double px, py;
+-                if (to_pixels (fw, ptr[0], ptr[1], px, py))
+-                  zoom_at (h, px, py, std::pow (1.25, scroll_y / 160.0));
++                if ((ptr[2] & 7) == 0)
++                  {
++                    if (! over_plot (fw, ptr, px, py))
++                      plot_centre (fw, px, py);
++                    zoom_at (h, px, py, std::pow (1.25, scroll_y / 160.0));
++                  }
+               }
+           }
+         block[5] = 0;                          // never scrolled: the bar
+@@ -1671,11 +1745,14 @@ window_event (double h, int reason, int *block)
+     case 10:                                   // Scroll_Request: the wheel
+       if (riscos_wimp::reading () && block[9] != 0)
+         {
++          // The wheel zooms round the pointer; the scroll bar's arrows
++          // (the pointer isn't over the plot) round the middle.
+           int ptr[5];
+           _swix (Wimp_GetPointerInfo, _IN (1), ptr);
+           double px, py;
+-          if (to_pixels (fw, ptr[0], ptr[1], px, py))
+-            zoom_at (h, px, py, block[9] > 0 ? 1.25 : 0.8);
++          if (! over_plot (fw, ptr, px, py))
++            plot_centre (fw, px, py);
++          zoom_at (h, px, py, block[9] > 0 ? 1.25 : 0.8);
+         }
+       return true;
+ 
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 7cda2eb..d645da3 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -909,8 +909,8 @@ key_pressed (int key)
+       else
+         interrupt ();                          // stop the computation
+     }
+-  else if (key == 13)                          // Return
+-    {
++  else if (key == 13 || key == 10)             // Return; 10 ends each line
++    {                                          // StrongED's Send block sends
+       if (s_reading)
+         s_line_ready = true;
+       else
+-- 
+2.43.0
+

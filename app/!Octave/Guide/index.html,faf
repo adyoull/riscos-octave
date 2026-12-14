@@ -250,6 +250,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <tr><td>Black</td><td>Everything else: variables, numbers and operators.</td></tr>
 </table>
 <p>The mode also indents the line after <code>if</code>, <code>for</code>, <code>function</code> and so on, and puts <code>end</code>, <code>else</code> and the rest back in line. Press <b>F2</b> (or click the list button on StrongED's toolbar) for a list of the functions in the file; click one to go to it. Press <b>F10</b> (or click the running man on the toolbar) to save the script and run it in Octave: the run is the same as typing it at the prompt, so its variables join the Workspace and its figures stay open.</p>
+<p>To run just part of a script, mark it and choose <b>Block &#9656; Send to caret</b> with the caret in Octave's console: each line runs as if you had typed it.</p>
 <div class="box rem"><b class="label">REMEMBER</b>The first time you press F10, StrongED asks whether to allow the <b>Run</b> action of the Octave mode, because it runs a command. Click <b>Allow always</b> (or <b>Allow action</b> to be asked again next time).</div>
 <div class="box tip"><b class="label">TIP</b>The colours are StrongED choices of the Octave mode, so you can change them in StrongED's own Colours choices for the mode if you prefer others.</div>
 <h4>Running scripts from outside Octave</h4>
@@ -517,11 +518,12 @@ octave:3&gt; plot (x, sin (x))</pre>
 <tr><td>Drag with Select on a 3D plot</td><td>Turns it round. With <b>Pan</b> chosen, moves it instead.</td></tr>
 <tr><td>Drag with Adjust</td><td>Moves (pans) the plot.</td></tr>
 <tr><td>Scroll wheel</td><td>Zooms in and out round the pointer.</td></tr>
+<tr><td>Scroll bar arrows</td><td>Zoom in and out round the middle of the plot.</td></tr>
 <tr><td>Click with <b>Zoom</b> chosen</td><td>Zooms in there; with Adjust, out.</td></tr>
 <tr><td>Drag the bottom right-hand corner</td><td>Makes the figure bigger or smaller.</td></tr>
 </table>
 <figure><img src="images/surf-rotate.png" alt="Rotating a surface"><figcaption><code>surf (peaks (40))</code>, being turned round with Rotate on.</figcaption></figure>
-<p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was drawn. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
+<p>On the toolbar, <b>Rotate</b>, <b>Zoom</b> and <b>Pan</b> choose what Select does (the one chosen looks pressed in; click it again for none). <b>Reset view</b> puts the plot back as it was before you first turned, zoomed or moved it: a 2-D plot you turned goes back to 2-D, and limits your script set stay set. <b>Grid</b> turns the grid lines on and off. <b>Save PNG</b> saves the figure as a PNG picture in the current folder (<code>figure1/png</code>; choose <b>Refresh</b> on the Files window's menu if it doesn't show there yet). <b>Axes</b> on the figure's menu shows or hides the axes, their ticks and their labels.</p>
 <h4>Saving a figure: Draw, Sprite and the rest</h4>
 <p>Choose <b>Save as...</b> from the figure's menu for a RISC OS save box. Pick a format from the list, and the file icon changes to match; then drag the icon to a Filer window, onto Octave's Files window, or straight into a program that's running (drop a Draw file into a Draw window, or a sprite into Paint), or type a name and click <b>Save</b>. The box remembers the format you used last.</p>
 <figure><img src="images/save-box.png" alt="The figure's save box"><figcaption>Save as... with Draw file chosen. Drag the icon where you want the file.</figcaption></figure>
