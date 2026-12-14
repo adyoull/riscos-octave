@@ -1,0 +1,44 @@
+From 8c26c9c33b4f81913c595f8c3d5d44ae7d570186 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:35:57 +0200
+Subject: [PATCH] RISC OS: Octave$PresentFix 0 turns off the GPU-present
+ workarounds
+
+riscos-mesa 29 shows a one-off frame at once and keeps a stacked
+figure's picture, so the extra draw after each change and the draw on
+each Wimp redraw aren't needed with it.  *Set Octave$PresentFix 0 turns
+them off (checked on the Pi with !MesaLibs 29test21: buttons, Reset
+view and stacked figures all right without them).
+---
+ libinterp/corefcn/riscos-toolkit.cc | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 25bc92c..feebaa8 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -1604,6 +1604,10 @@ mouse_click (double h, fig_window& fw, int *block)
+ static EGLSurface s_last_drawn = EGL_NO_SURFACE;
+ static std::string s_gl_renderer;
+ 
++// Whether Octave works round GPU present (the Pi's V3D): it draws a
++// figure once more after each change, and again on each Wimp redraw.
++// riscos-mesa 29 makes both unneeded; *Set Octave$PresentFix 0 turns
++// them off (to test a newer !MesaLibs).
+ static bool
+ gpu_present ()
+ {
+@@ -1611,6 +1615,10 @@ gpu_present ()
+     return false;
+   char v[16];
+   int len = 0;
++  if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "Octave$PresentFix",
++               v, sizeof (v) - 1, 0, 3, &len) && len > 0 && v[0] == '0')
++    return false;
++  len = 0;
+   if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "EGL$Present", v,
+                sizeof (v) - 1, 0, 3, &len) && len > 0)
+     {
+-- 
+2.43.0
+
