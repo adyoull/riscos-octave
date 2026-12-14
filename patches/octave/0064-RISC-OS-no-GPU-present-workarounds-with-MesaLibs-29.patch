@@ -1,0 +1,72 @@
+From 4153227effed0bdc6abe8ca134b431bdcf6c2c27 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:33:19 +0200
+Subject: [PATCH] RISC OS: no GPU-present workarounds with !MesaLibs 29 or
+ later
+
+riscos-mesa 29 sets MesaLibs$Version ("20.3.5-29", or "20.3.5-29testN"
+for test builds); from 29 its present path shows a one-off frame at once
+and keeps a stacked figure's picture, so Octave's extra draws are off
+there.  Octave$PresentFix 0 or 1 still forces them off or on.
+---
+ libinterp/corefcn/riscos-toolkit.cc | 35 ++++++++++++++++++++++++++---
+ 1 file changed, 32 insertions(+), 3 deletions(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index feebaa8..0349647 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -1604,10 +1604,32 @@ mouse_click (double h, fig_window& fw, int *block)
+ static EGLSurface s_last_drawn = EGL_NO_SURFACE;
+ static std::string s_gl_renderer;
+ 
++// The release number of the installed !MesaLibs (29 for "20.3.5-29" or
++// "20.3.5-29test27"), from MesaLibs$Version; 0 if it doesn't say (28 and
++// older don't).
++static int
++mesalibs_release ()
++{
++  char v[64];
++  int len = 0;
++  if (_swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "MesaLibs$Version", v,
++             sizeof (v) - 1, 0, 3, &len) || len <= 0)
++    return 0;
++  v[len] = 0;
++  const char *p = std::strstr (v, "20.3.5-");
++  if (! p)
++    return 0;
++  p += 7;
++  int n = 0;
++  while (*p >= '0' && *p <= '9')
++    n = n * 10 + (*p++ - '0');
++  return n;
++}
++
+ // Whether Octave works round GPU present (the Pi's V3D): it draws a
+ // figure once more after each change, and again on each Wimp redraw.
+-// riscos-mesa 29 makes both unneeded; *Set Octave$PresentFix 0 turns
+-// them off (to test a newer !MesaLibs).
++// !MesaLibs 29 and later need neither, so they're off there.
++// *Set Octave$PresentFix 0 turns them off, 1 on, whatever the version.
+ static bool
+ gpu_present ()
+ {
+@@ -1616,7 +1638,14 @@ gpu_present ()
+   char v[16];
+   int len = 0;
+   if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "Octave$PresentFix",
+-               v, sizeof (v) - 1, 0, 3, &len) && len > 0 && v[0] == '0')
++               v, sizeof (v) - 1, 0, 3, &len) && len > 0)
++    {
++      if (v[0] == '0')
++        return false;
++      if (v[0] != '1' && mesalibs_release () >= 29)
++        return false;
++    }
++  else if (mesalibs_release () >= 29)
+     return false;
+   len = 0;
+   if (! _swix (OS_ReadVarVal, _INR (0, 4) | _OUT (2), "EGL$Present", v,
+-- 
+2.43.0
+

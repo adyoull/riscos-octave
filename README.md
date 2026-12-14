@@ -2,7 +2,7 @@
 
 A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
 
-**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos5.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos7.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
 
 ![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
 
@@ -21,7 +21,8 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
   - classdef classes, strings, cells and structs.
 - Figures in their own windows: 2D and 3D plots, images and surfaces. You can rotate, zoom and pan them, and save them from a RISC OS save box (drag to a Filer window, or into Draw or Paint) as **Draw files** (lines and text kept, in RISC OS fonts), sprites, PNG or JPEG, or as PDF, EPS, PostScript, SVG or TikZ (`print -ddraw`, `print -dpdf`, through gl2ps).
 - Console, Files, Workspace, Command History and Help windows, each with a toolbar, and a Side by side layout that puts your script, its figures, the console and the Workspace in view together.
-- Scripts open in StrongED, with an Octave colouring mode that comes with the app.
+- Scripts open in StrongED (or Zap or Edit, your choice), with an Octave colouring mode that comes with the app; F10 in StrongED runs the script in Octave.
+- `*Octave NAME/m` runs a script in the Octave that's running, from a task window, an Obey file or another program.
 - Dialog boxes from scripts: `questdlg`, `inputdlg`, `listdlg`, `msgbox`, `errordlg`, `waitbar`, `uigetfile`, `uiputfile` and `uigetdir`.
 - Controls in figures: `uicontrol` (every style), `uipanel`, `uibuttongroup`, `uimenu`, `uicontextmenu`, `uitable`, toolbar buttons, mouse and key callbacks, `ginput`.
 - A debugger window (breakpoints, Step, Step in, Step out, Continue) and a variable editor (`openvar`).
