@@ -1,0 +1,72 @@
+From 0f44421c04c4d4085a1e2abc4f9db2eb1f92160e Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:48:08 +0200
+Subject: [PATCH] RISC OS: with GPU present, draw a figure once more between
+ commands
+
+On the Pi with GPU present the screen shows the frame drawn before the
+last one: a figure changed by a button callback stayed one click
+behind, and Reset view showed the zoomed plot until something drew
+again (drags looked right only because they draw many frames).  After
+a figure is drawn it is now drawn once more at the next idle time.
+Checked on the Pi: the plot follows each click; Reset view and the
+scroll bar arrows show at once.
+---
+ libinterp/corefcn/riscos-toolkit.cc | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/libinterp/corefcn/riscos-toolkit.cc b/libinterp/corefcn/riscos-toolkit.cc
+index 63db82f..25bc92c 100644
+--- a/libinterp/corefcn/riscos-toolkit.cc
++++ b/libinterp/corefcn/riscos-toolkit.cc
+@@ -445,6 +445,7 @@ struct fig_window
+   EGLSurface surface = EGL_NO_SURFACE;
+   bool open = false;
+   bool dirty = true;
++  bool settle = false;               // GPU present: draw the frame once more
+   int drawn_w = 0, drawn_h = 0;      // size of the last frame drawn
+   int new_w = 0, new_h = 0;          // the user resized it: pixels
+   int new_x = 0, new_y = 0;
+@@ -3056,7 +3057,15 @@ draw_window (double h, fig_window& fw)
+ {
+   draw_window_gl (h, fw);
+   if (fw.surface != EGL_NO_SURFACE && fw.drawn_w)
+-    s_last_drawn = fw.surface;
++    {
++      s_last_drawn = fw.surface;
++      // With GPU present (the Pi's V3D) the screen shows the frame drawn
++      // before the last one: one click on a button behind, and Reset view
++      // showed the zoomed plot until the window moved.  So between
++      // commands the figure is drawn once more (idle_work).
++      if (gpu_present ())
++        fw.settle = true;
++    }
+ }
+ 
+ static void
+@@ -3201,6 +3210,22 @@ idle_work ()
+               ui_rebuild_figure (kv.first);       // normalized controls move
+             }
+         }
++      if (! fw.dirty && fw.settle && fw.open)
++        {
++          fw.settle = false;
++          try
++            {
++              draw_window_gl (kv.first, fw);
++              if (fw.surface != EGL_NO_SURFACE && fw.drawn_w)
++                s_last_drawn = fw.surface;
++            }
++          catch (const execution_exception&)
++            { }
++          catch (const interrupt_exception&)
++            {
++              octave_interrupt_state = 0;
++            }
++        }
+       if (fw.dirty && fw.open)
+         {
+           try
+-- 
+2.43.0
+

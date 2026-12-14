@@ -18,6 +18,7 @@
 #include <swis.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <ctype.h>
 
 #ifndef TaskManager_EnumerateTasks
@@ -55,10 +56,11 @@ running_task (const char *name)
         {
           const char *n = (const char *) e[1];
           size_t k = 0;
-          while (k < len && n[k] > ' '
+          /* The whole name: "Octave run" isn't "Octave".  */
+          while (k < len && n[k] >= ' '
                  && tolower ((unsigned char) n[k]) == tolower ((unsigned char) name[k]))
             k++;
-          if (k == len && n[k] <= ' ' && e[0] != self)
+          if (k == len && n[k] < ' ' && e[0] != self)
             return e[0];
         }
     }
@@ -97,8 +99,15 @@ pause (int t)
       if (guest)
         _swix (OS_Byte, _IN (0), 19);           /* a task window: it lets others run */
       else
-        _swix (Wimp_PollIdle, _INR (0, 2) | _OUT (0), 0x3973, blk,
-               start + t, &reason);
+        {
+          _swix (Wimp_PollIdle, _INR (0, 2) | _OUT (0), 0x3972, blk,
+                 start + t, &reason);
+          if ((reason == 17 || reason == 18) && blk[4] == 0)    /* Quit */
+            {
+              _swix (Wimp_CloseDown, _INR (0, 1), self, 0x4B534154);
+              exit (0);
+            }
+        }
       _swix (OS_ReadMonotonicTime, _OUT (0), &now);
     }
   while (now - start < t);
@@ -160,7 +169,7 @@ main (int argc, char **argv)
       return 1;
     }
   _kernel_oserror *err = _swix (Wimp_Initialise, _INR (0, 3) | _OUT (1),
-                                 380, 0x4B534154, "Octave run", messages,
+                                 380, 0x4B534154, "OctRun", messages,
                                  &self);
   if (err)
     {

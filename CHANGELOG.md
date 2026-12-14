@@ -3,7 +3,7 @@
 ## Unreleased (riscos7)
 - **Run a script in the Octave that's running**: `*Octave NAME/m` (from a task window, an Obey file or another program's run button) hands the script to the running Octave, as a drag onto its icon bar icon does, so it sees and adds to the variables already there. If Octave isn't running it is started and runs the script when ready (`Octave$RunFile`). The small helper `!Octave.OctRun` does this (source in `tools/octrun`).
 - The StrongED mode has **Run in Octave** (F10, and a toolbar button): it saves the script and runs it with `*Octave`.
-- **Figures redraw properly with GPU present**: a figure the Wimp redraws (after a control, menu or button over it) is drawn again, so it no longer shows an older frame.
+- **Figures are up to date with GPU present** (the Pi): the screen showed the frame before the last one, so a plot changed by a button stayed one click behind and Reset view only showed after moving the window. Octave now draws a figure once more after each change, and again whenever the Wimp redraws it.
 - **Reset view** goes back to how the plot was before you first turned, zoomed or moved it (a turned 2-D plot goes back to 2-D; limits set by the script stay).
 - Dragging a figure's **scroll bar** no longer zooms (it gave "data values greater than float capacity"); its arrows zoom round the middle of the plot.
 - StrongED's **Send block to caret** runs each line (a line feed now ends a line in the console).
