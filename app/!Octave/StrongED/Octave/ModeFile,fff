@@ -136,7 +136,7 @@ Functions
 	Menu		Run in Octave  F10
 	Help		HOct_run
 	Key		F10
-	Select		SetTmp() SaveRun("Octave <StrongED$Tmp_FileName>")
+	Select		SetTmp() SaveRun("<Octave$Dir>.OctRun <StrongED$Tmp_FileName>")
 End
 
 #-------------------------------------------------------------------------------

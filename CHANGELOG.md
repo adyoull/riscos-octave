@@ -1,5 +1,12 @@
 # Changes
 
+## 11.3.0-riscos8 (16 December 2026)
+From Jean-Michel Brück's reports on riscos7:
+- **Closing the console no longer quits Octave**: it only hides the console; click Octave's icon bar icon to bring it back, and choose Quit from its menu to leave.
+- The windows are titled **Octave console** and **Octave Study**.
+- **StrongED's Run in Octave (F10)** calls `!Octave.OctRun` directly, and `!Run` sets `*Octave` too, so an older copy of Octave seen by the Filer can't take it over (the script then didn't find its files). StrongED asks once more whether to allow the action.
+- **Moving a figure on the Pi with GPU present** showed the window that had been under it: a moved figure is now drawn again in its new place.
+
 ## 11.3.0-riscos7 (14 December 2026)
 From Jean-Michel Brück's reports on riscos6:
 - **Run a script in the Octave that's running**: `*Octave NAME/m` (from a task window, an Obey file or another program's run button) hands the script to the running Octave, as a drag onto its icon bar icon does, so it sees and adds to the variables already there. If Octave isn't running it is started and runs the script when ready (`Octave$RunFile`). The small helper `!Octave.OctRun` does this (source in `tools/octrun`).

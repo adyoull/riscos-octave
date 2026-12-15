@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos7</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos8</span>
 </div>
 </header>
 <main>
@@ -156,7 +156,7 @@ a { color:#1a6a7a; }
 <figure><img src="images/iconbar-menu.png" alt="The icon bar menu"><figcaption>The icon bar menu.</figcaption></figure>
 <table>
 <tr><th>Item</th><th>Does</th></tr>
-<tr><td>Console</td><td>Brings the console to the front.</td></tr>
+<tr><td>Console</td><td>Brings the console to the front (so does a click on the icon). Closing the console only hides it: Octave keeps running until you choose Quit.</td></tr>
 <tr><td>Workspace</td><td>Opens the Workspace window: your variables (<a href="#ch5">Chapter 5</a>).</td></tr>
 <tr><td>History</td><td>Opens the Command History window (<a href="#ch5">Chapter 5</a>).</td></tr>
 <tr><td>Files</td><td>Opens the Files window (<a href="#ch5">Chapter 5</a>).</td></tr>

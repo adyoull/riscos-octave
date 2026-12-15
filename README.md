@@ -2,7 +2,7 @@
 
 A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
 
-**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos7.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos8.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
 
 ![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
 

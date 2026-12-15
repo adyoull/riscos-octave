@@ -3,6 +3,9 @@ Set Octave$Dir <Obey$Dir>
 IconSprites <Octave$Dir>.!Sprites
 | Octave finds its share tree (m files, fonts) from Octave$Dir.
 Set OctLibs$Path <Octave$Dir>.lib.
+| *Octave NAME/m runs a script in this Octave (an older copy's !Boot may
+| have pointed it elsewhere)
+SetMacro Alias$Octave Run <Octave$Dir>.OctRun %%*0
 | Shared libraries: OpenBLAS from !Octave.lib, EGL (plots) from !MesaLibs
 If "<MesaLibs$Dir>" = "" Then Error !Octave needs !MesaLibs (riscos-mesa) in !Boot.Resources
 Set octave$LD$Env "LD_LIBRARY_PATH=/OctLibs:;/MesaLibs:"
