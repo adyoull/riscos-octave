@@ -1,0 +1,238 @@
+From 7403a95befc278854a65b990964942703dfff58e Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:42:20 +0200
+Subject: [PATCH] RISC OS: Tab completion in the console; https through
+ AcornSSL
+
+- Tab (Wimp key &18A, or Ctrl-I) completes the word before the cursor:
+  names from completion_matches (variables, functions, keywords, struct
+  fields) and file and folder names (this build has no readline, so the
+  command line's own file completion isn't there).  One match replaces
+  the word; several fill in what they share, or are listed above the
+  prompt.
+- url-transfer: libcurl is built with an AcornSSL TLS backend; while a
+  secure connection waits, the Wimp is polled (poll_now) so AcornSSL's
+  certificate question can be answered.
+---
+ libinterp/corefcn/riscos-desktop.cc | 52 +++++++++++++++++++
+ liboctave/util/riscos-wimp.cc       | 78 +++++++++++++++++++++++++++++
+ liboctave/util/riscos-wimp.h        |  5 ++
+ liboctave/util/url-transfer.cc      | 13 +++++
+ 4 files changed, 148 insertions(+)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index 907ceab..9486ddb 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -1828,6 +1828,56 @@ Undocumented internal function: msgbox on the RISC OS desktop.
+ #endif
+ }
+ 
++// Tab in the console: names Octave knows (variables, functions, keywords,
++// struct fields) from completion_matches, and file and folder names (the
++// command line's own file completion needs readline, which this build
++// doesn't have).
++static std::vector<std::string>
++console_completions (const std::string& word)
++{
++  std::set<std::string> out;
++  try
++    {
++      interpreter& interp = __get_interpreter__ ();
++      octave_value_list r = interp.feval ("completion_matches", ovl (word), 1);
++      if (r.length () > 0 && r(0).is_string ())
++        {
++          string_vector sv = r(0).string_vector_value ();
++          for (octave_idx_type i = 0; i < sv.numel (); i++)
++            {
++              std::string x = sv[i];
++              while (! x.empty () && x.back () == ' ')
++                x.pop_back ();
++              if (! x.empty ())
++                out.insert (x);
++            }
++        }
++    }
++  catch (const execution_exception&)
++    {
++      interpreter& interp = __get_interpreter__ ();
++      interp.recover_from_exception ();
++    }
++
++  std::size_t slash = word.rfind ('/');
++  std::string dir = (slash == std::string::npos ? "" : word.substr (0, slash + 1));
++  std::string base = word.substr (dir.size ());
++  string_vector names;
++  std::string msg;
++  if (sys::get_dirlist (dir.empty () ? "." : dir, names, msg))
++    for (octave_idx_type i = 0; i < names.numel (); i++)
++      {
++        const std::string& n = names[i];
++        if (n == "." || n == ".." || n.compare (0, base.size (), base) != 0)
++          continue;
++        if (n[0] == '.' && (base.empty () || base[0] != '.'))
++          continue;
++        std::string full = dir + n;
++        out.insert (sys::dir_exists (full) ? full + "/" : full);
++      }
++  return std::vector<std::string> (out.begin (), out.end ());
++}
++
+ DEFMETHOD (__riscos_desktop__, interp, , ,
+            doc: /* -*- texinfo -*-
+ @deftypefn {} {} __riscos_desktop__ ()
+@@ -1878,6 +1928,8 @@ the interpreter (workspace, history and file windows).
+   evmgr.set_history ();
+   evmgr.set_workspace ();
+ 
++  riscos_wimp::set_completer (console_completions);
++
+   // A script to run once Octave is ready: *Octave NAME/m started it
+   // (OctRun sets Octave$RunFile to its RISC OS name).
+   if (const char *f = std::getenv ("Octave$RunFile"))
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 6c6951a..3e25d6a 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -897,6 +897,79 @@ set_input (const std::string& s)
+   s_cursor = s_input.size ();
+ }
+ 
++static completer_fn s_completer = nullptr;
++
++void
++set_completer (completer_fn fn)
++{
++  s_completer = fn;
++}
++
++// Tab: complete the word before the cursor.  One match replaces it; with
++// several, the part they share is filled in, and if that adds nothing
++// they're listed above the prompt.
++static void
++complete_word ()
++{
++  if (! s_completer)
++    return;
++  // Octave's word breaks, but not $ or \ (RISC OS paths have $ in them)
++  static const char *const breaks = " \t\n\"'`@><=;|&{(,";
++  std::size_t start = s_cursor;
++  while (start > 0 && ! std::strchr (breaks, s_input[start - 1]))
++    start--;
++  std::string word = s_input.substr (start, s_cursor - start);
++  if (word.empty ())
++    return;
++  std::vector<std::string> m = s_completer (word);
++  if (m.empty ())
++    {
++      _swix (OS_WriteC, _IN (0), 7);          // nothing: a beep
++      return;
++    }
++  std::string common = m[0];
++  for (const auto& x : m)
++    {
++      std::size_t k = 0;
++      while (k < common.size () && k < x.size () && common[k] == x[k])
++        k++;
++      common.resize (k);
++    }
++  std::string add;
++  if (m.size () == 1)
++    {
++      add = m[0];
++      char last = add.empty () ? 0 : add.back ();
++      if (last != '/' && last != '.')
++        add += (start > 0 && (s_input[start - 1] == '"'
++                              || s_input[start - 1] == '\'')) ? "" : " ";
++    }
++  else if (common.size () > word.size ())
++    add = common;
++  if (! add.empty ())
++    {
++      s_input.replace (start, s_cursor - start, add);
++      s_cursor = start + add.size ();
++      return;
++    }
++  // List them in columns, as Octave's own command line does.
++  std::size_t w = 0;
++  for (const auto& x : m)
++    w = std::max (w, x.size ());
++  w += 2;
++  std::size_t cols = std::max<std::size_t> (1, 78 / w);
++  std::string text;
++  for (std::size_t i = 0; i < m.size (); i++)
++    {
++      text += m[i];
++      if ((i + 1) % cols == 0 || i + 1 == m.size ())
++        text += "\n";
++      else
++        text += std::string (w - m[i].size (), ' ');
++    }
++  append_text (text.c_str (), text.size ());
++}
++
+ static void
+ key_pressed (int key)
+ {
+@@ -971,6 +1044,11 @@ key_pressed (int key)
+     s_cursor = s_input.size ();
+   else if (key == 21)                          // Ctrl-U: clear the line
+     set_input ("");
++  else if (key == 0x18A || key == 9)           // Tab (or Ctrl-I): complete
++    {
++      if (s_reading)
++        complete_word ();
++    }
+   else if ((key >= 32 && key < 127) || (key >= 160 && key < 256))
+     {
+       s_input.insert (s_cursor, 1, static_cast<char> (key));
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index ca44a97..11ef47d 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -224,6 +224,11 @@ extern OCTAVE_API void copy_selection ();
+ extern OCTAVE_API void paste ();
+ extern OCTAVE_API void select_all ();
+ 
++// Tab in the console: FN gives the completions of a word (names of
++// variables, functions and files).
++typedef std::vector<std::string> (*completer_fn) (const std::string& word);
++extern OCTAVE_API void set_completer (completer_fn fn);
++
+ // Run a script (a Unix name) at the next prompt, as a drop on the icon
+ // bar does: run ('PATH').
+ extern OCTAVE_API void run_file (const std::string& path);
+diff --git a/liboctave/util/url-transfer.cc b/liboctave/util/url-transfer.cc
+index 7b6782c..5412400 100644
+--- a/liboctave/util/url-transfer.cc
++++ b/liboctave/util/url-transfer.cc
+@@ -31,6 +31,12 @@
+ #include <iomanip>
+ #include <iostream>
+ 
++#if defined (__riscos)
++#  include "riscos-wimp.h"
++extern "C" void (*Curl_acornssl_wait_hook) (void);
++static void riscos_wimp_poll_now () { octave::riscos_wimp::poll_now (); }
++#endif
++
+ #include "dir-ops.h"
+ #include "file-ops.h"
+ #include "file-stat.h"
+@@ -846,6 +852,13 @@ private:
+ 
+     SETOPT (CURLOPT_USERAGENT, user_agent.c_str ());
+ 
++#if defined (__riscos)
++    // https goes through the AcornSSL module, which checks certificates
++    // itself and may ask the user about one in its own window: keep the
++    // desktop going while a secure connection waits.
++    Curl_acornssl_wait_hook = riscos_wimp_poll_now;
++#endif
++
+     SETOPT (CURLOPT_NOPROGRESS, true);
+     SETOPT (CURLOPT_FAILONERROR, true);
+ 
+-- 
+2.43.0
+

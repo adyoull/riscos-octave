@@ -1,0 +1,47 @@
+From 47633d4e46d3cd2ab9e9a18390f72dd5dd24ed01 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:41:09 +0200
+Subject: [PATCH] RISC OS: unpack/zip escape glob characters in names
+ copied with copyfile
+
+copyfile globs its source, so "[Content_Types].xml" (in every .xlsx)
+matched nothing and couldn't be copied out of or into a SparkFS archive.
+The io package's xlsread/xlswrite need this.
+---
+ scripts/miscellaneous/private/__riscos_archive__.m | 3 ++-
+ scripts/miscellaneous/unpack.m                     | 5 ++++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/scripts/miscellaneous/private/__riscos_archive__.m b/scripts/miscellaneous/private/__riscos_archive__.m
+index f0c84ef..acbecbc 100644
+--- a/scripts/miscellaneous/private/__riscos_archive__.m
++++ b/scripts/miscellaneous/private/__riscos_archive__.m
+@@ -110,7 +110,8 @@ function filelist = __riscos_archive__ (type, archive, files, rootdir)
+         if (! isfolder (d))
+           mkdir (d);
+         endif
+-        [ok, msg] = copyfile (src, dst);
++        ## copyfile globs its source: escape [ ] * ? in names.
++        [ok, msg] = copyfile (regexprep (src, '([][*?])', '\\$1'), dst);
+         if (! ok)
+           error ("%s: cannot add %s to %s: %s", caller, rel, archive, msg);
+         endif
+diff --git a/scripts/miscellaneous/unpack.m b/scripts/miscellaneous/unpack.m
+index bada2b5..26ab94d 100644
+--- a/scripts/miscellaneous/unpack.m
++++ b/scripts/miscellaneous/unpack.m
+@@ -419,7 +419,10 @@ function filelist = riscos_unpack_archive (file, dir, ext)
+     lst = readdir (file);
+     lst = lst(! strcmp (lst, ".") & ! strcmp (lst, ".."));
+     for i = 1:numel (lst)
+-      [st, msg] = copyfile (fullfile (file, lst{i}), dir);
++      ## copyfile globs its source: escape names like "[Content_Types].xml"
++      ## (in every .xlsx), or they match nothing.
++      src = regexprep (fullfile (file, lst{i}), '([][*?])', '\\$1');
++      [st, msg] = copyfile (src, dir);
+       if (! st)
+         error ("unpack: copying %s out of %s failed: %s", lst{i}, file, msg);
+       endif
+-- 
+2.43.0
+

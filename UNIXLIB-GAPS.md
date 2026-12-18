@@ -118,3 +118,24 @@ Octave 11.3.0-riscos1 is built with crossdev 1.15-mwc4 (GCC 10.2) and UnixLib 5.
 
 Found while preparing the release (not UnixLib alone; reported to MWC and UnixLib):
 - **27: joining a thread after `Wimp_CloseDown` never returns.** MWC stops a Wimp task's threads at `Wimp_CloseDown` and frees their records. OpenBLAS's library destructor then joined them, and `pthread_join` watched a freed state word, spinning for ever on core 0, so the desktop froze on `exit`. Port fix: Octave shuts OpenBLAS's threads down in its own close hook, before `Wimp_CloseDown` (an `atexit` handler is too late). Suggestion: `pthread_join` on a thread MWC has already stopped should return at once.
+
+## riscos9 work (16 Dec 2026): HDF5, libsndfile, PortAudio, libcurl
+Found while adding HDF5 1.14.6, libsndfile 1.2.2, PortAudio 19.7.0 (OSS host API) and curl 8.11.1 (AcornSSL backend). UnixLib 5.0.3.13.
+
+| # | What | Needed by | Workaround | Matters |
+|---|---|---|---|---|
+| 28 | **`feupdateenv` and `fegetexceptflag` are not in `libunixlib.a`**, though `<fenv.h>` declares them. `feupdateenv` is also declared returning `void` (C99: `int`), so `if (feupdateenv (&e) < 0)` doesn't compile. | HDF5 `H5Tinit_float.c` (saves and restores the FP environment around its type probes) | Under `__riscos`, `fesetenv` instead of `feupdateenv` (raised flags are dropped rather than merged, harmless there) | Medium: any numeric library using C99 `<fenv.h>` fully. Fix: add both, and make `feupdateenv` return `int`. |
+| 29 | `_POSIX_VERSION` is `199009L` | seen while building the four libraries; no failure traced to it | none needed: their CMake builds test each feature | Low. 200809L would match what UnixLib actually provides. |
+| 30 | **`/dev/dsp` has no capture path**: UnixLib's driver only plays (SharedSoundBuffer / DigitalRenderer). The open for reading succeeds, so PortAudio lists an input device (ARMx6: 1 out, 1 in), but nothing is ever recorded. | Octave `audiorecorder` | none: the guide says recording isn't supported; playback (`sound`, `audioplayer`, `playblocking`) works through `/dev/dsp` | Low–medium: recording would need a capture path (e.g. SharedSoundBuffer input where the hardware has it). |
+| 31 | **`select`/`poll` on `/dev/dsp` always say ready** (the device uses `__nullselect`) | PortAudio OSS blocking-stream loop | PortAudio's blocking writes still pace correctly (the write itself waits); measured `playblocking` 1.26 s for a 1 s tone on the ARMx6 | Low. Real readiness (buffer space) would let callback-mode streams sleep instead of spinning. |
+| 32 | **On ROL, `/dev/dsp` open fails with "File 'System:Modules.DRenderer' not found"** when DigitalRenderer isn't installed | Octave `audiodevinfo`, `sound` | none: no devices are listed (0 out) | Low: a clearer errno (ENODEV) instead of the RISC OS error text would help ports report it. |
+
+Checked and fine: `getaddrinfo`, non-blocking `connect`, `ioctl (FIONBIO)` and `__get_ro_socket` for handing a socket to AcornSSL (curl's AcornSSL backend: http and https both work on native RISC OS 5); `/dev/urandom` for curl's random source; libsndfile file I/O; HDF5 file I/O (save -hdf5 and MATLAB v7.3 load).
+
+### UnixLib 5.0.3.14-rc7 answers (16 Dec 2026, build 161)
+- **28 closed (P123):** `fegetexceptflag` and `feupdateenv` are in the library and return `int`. HDF5 is built unpatched again (the `fesetenv` workaround is dropped).
+- **29 left as is, by UnixLib's choice:** 200809L would claim all of POSIX.1-2008.
+- **30 closed for the listing:** a read-only `/dev/dsp` open gives ENODEV, so `audiodevinfo` shows 0 in on the ARMx6. Recording still isn't possible (no capture path planned).
+- **31 left as is:** blocking writes pace playback (ARMx6, rc7: `sound` 1 s tone returned after 1.18 s, `playblocking` 1.23 s).
+- **32 closed:** with no sound module, the open fails with ENODEV.
+- Checked on the ARMx6 with build 161 (rc7): HDF5 round trip and v7.3 load, audioread/audiowrite, 1 out / 0 in, http, https through AcornSSL, `jsondecode (webread (…))`, `sound`, `playblocking`.

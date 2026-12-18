@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos8, 16 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos9, 18 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -61,7 +61,19 @@ What you get
     onto its icon bar icon does; it starts Octave if it isn't running.
     In StrongED, F10 saves the script and runs it in Octave.  At the F12
     command line use *WimpTask Octave NAME/m.
+  - Tab in the console completes names: functions, variables, files
+    and folders.
   - jsonencode and jsondecode.
+  - HDF5: save -hdf5, and load of MATLAB v7.3 .mat files.
+  - Sound: audioread, audiowrite, audioinfo (WAV, AIFF and other
+    uncompressed formats); sound, audioplayer and playblocking play
+    through the sound system.  Recording isn't possible.
+  - The internet: urlread, urlwrite, webread and webwrite, over
+    https too through the AcornSSL module (it checks the certificates,
+    and asks you if it can't).
+  - Spreadsheets, after "pkg load io": xlsread and xlswrite (.xlsx),
+    odsread and odswrite (.ods), through SparkFS.  Old .xls files need
+    Java: save them as .xlsx or .ods first.
   - publish, help and doc; zip, tar and friends through SparkFS.
   - Examples: a climate study's data, complex numbers, signals, a
     figure with controls (uitest), a function to debug (dbgdemo) and a
@@ -75,10 +87,12 @@ Requirements
   - !MesaLibs (riscos-mesa 20.3.5-27 or later) in !Boot.Resources: the
     figures need it, and !Octave won't start without it.
   - MWC for multi-core maths (without it, everything runs on one core).
-  - !SparkFS for zip and tar archives; NetSurf for the guide and reports.
+  - !SparkFS for zip and tar archives and spreadsheets; NetSurf for the
+    guide and reports.
+  - AcornSSL (RISC OS 5.28 and later) for https.
   - A 128 MB WimpSlot; more for big data.
 
-Tested on a Raspberry Pi 4 with RISC OS 5 and MWC, and on RISC OS on
+Tested on a Raspberry Pi 4 with RISC OS 5 and MWC, an ARMX6 (i.MX6) and on RISC OS on
 Linux.
 
 System variables (optional)

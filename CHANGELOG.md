@@ -1,5 +1,17 @@
 # Changes
 
+## 11.3.0-riscos9 (18 December 2026)
+New:
+- **Tab completion** in the console: Tab completes the word before the cursor with function, variable and keyword names, and with file and folder names (a `/` follows a folder). If several fit, Tab fills in what they share, or lists them.
+- **HDF5**: `save -hdf5` and `load` of HDF5 files, and **MATLAB v7.3 `.mat` files** (HDF5 1.14.6).
+- **Sound files**: `audioread`, `audiowrite` and `audioinfo` (libsndfile 1.2.2: WAV, AIFF, AU and other uncompressed formats; not FLAC, Ogg or MP3).
+- **Playing sound**: `sound`, `soundsc`, `audioplayer` and `playblocking` play through UnixLib's `/dev/dsp` (PortAudio 19.7.0, OSS). `audiodevinfo` lists the output. Recording (`audiorecorder`) isn't possible: RISC OS's `/dev/dsp` only plays.
+- **The internet**: `urlread`, `urlwrite`, `webread` and `webwrite` (libcurl 8.11.1), with **https through the AcornSSL module**: AcornSSL checks the certificates, and asks you if it can't. Octave keeps the desktop going while a secure connection is made. `webread` returns JSON as text, as on other systems: `jsondecode (webread (url))` gives a struct.
+- **Spreadsheets** (from Norman Lawrence's report): `xlsread`, `xlswrite`, `xlsfinfo`, `odsread` and `odswrite` from the io package now work. The package unpacked .xlsx and .ods files with the `unzip` and `zip` commands, which RISC OS doesn't have; it now uses Octave's own `unzip` and `zip` (SparkFS). The old binary .xls format needs Java, so it still can't be read: save it as .xlsx or .ods.
+- `unzip`/`zip`/`tar` now handle names with `[`, `]`, `*` or `?` (every .xlsx has `[Content_Types].xml`).
+
+Built with UnixLib 5.0.3.14.
+
 ## 11.3.0-riscos8 (16 December 2026)
 From Jean-Michel Brück's reports on riscos7:
 - **Closing the console no longer quits Octave**: it only hides the console; click Octave's icon bar icon to bring it back, and choose Quit from its menu to leave.

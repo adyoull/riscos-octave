@@ -16,6 +16,15 @@ clone fast_float https://github.com/fastfloat/fast_float.git      v9.0.0
 clone zlib       https://github.com/madler/zlib.git               v1.3.1
 clone freetype   https://github.com/freetype/freetype.git      VER-2-10-1
 clone libpng     https://github.com/pnggroup/libpng.git           v1.6.37
+# HDF5, libsndfile, PortAudio and libcurl (67-hdf5-audio-curl.sh).
+clone hdf5       https://github.com/HDFGroup/hdf5.git             hdf5_1.14.6
+clone libsndfile https://github.com/libsndfile/libsndfile.git     1.2.2
+clone portaudio  https://github.com/PortAudio/portaudio.git       v19.7.0
+clone curl       https://github.com/curl/curl.git                 curl-8_11_1
+# libcurl's TLS backend for the AcornSSL module (lib/vtls/acornssl.c).
+[ -f curl/.riscos-patched ] || {
+  git -C curl apply "$REPO"/patches/curl/curl-8.11.1-acornssl.patch
+  touch curl/.riscos-patched; }
 # gnulib: the commit Octave 11.3.0 was bootstrapped against.
 if [ ! -d gnulib ]; then
   git clone https://github.com/coreutils/gnulib.git gnulib
@@ -62,6 +71,9 @@ mkdir -p forge
   [ -f datatypes-1.6.3/.riscos-patched ] || {
     patch -d datatypes-1.6.3 -p1 < "$REPO"/patches/forge/datatypes-1.6.3-tz-riscos.patch
     touch datatypes-1.6.3/.riscos-patched; }
+  [ -f io-2.7.2/.riscos-patched ] || {
+    patch -d io-2.7.2 -p1 < "$REPO"/patches/forge/io-2.7.2-xlsx-riscos.patch
+    touch io-2.7.2/.riscos-patched; }
 )
 
 # The RISC OS patches (git format-patch series: apply with git am).

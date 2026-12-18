@@ -30,7 +30,7 @@ D=$RISCOS_DEVKIT
 # and libstdc++ and libgfortran are linked whole, so Forge packages'
 # ForgeCode finds everything it needs in any build of this Octave version.
 LSTD=$($CXX -print-file-name=libstdc++.a); LGF=$($CXX -print-file-name=libgfortran.a)
-EXCL=libgnu.a:libgl2ps.a:libfftw3.a:libfftw3f.a:libfftw3_threads.a:libfftw3f_threads.a:libglpk.a:libqhull_r.a:libz.a:libarpack.a:libqrupdate.a:libpcre2-8.a:libfreetype.a:libsundials_sunlinsolklu.a:libsundials_ida.a:libsundials_nvecserial.a:libsundials_sunmatrixsparse.a:libsundials_core.a:libumfpack.a:libspqr.a:libcholmod.a:libklu.a:libbtf.a:libccolamd.a:libcamd.a:libcolamd.a:libamd.a:libcxsparse.a:libsuitesparseconfig.a:libpng16.a
+EXCL=libgnu.a:libgl2ps.a:libfftw3.a:libfftw3f.a:libfftw3_threads.a:libfftw3f_threads.a:libglpk.a:libqhull_r.a:libz.a:libarpack.a:libqrupdate.a:libpcre2-8.a:libfreetype.a:libsundials_sunlinsolklu.a:libsundials_ida.a:libsundials_nvecserial.a:libsundials_sunmatrixsparse.a:libsundials_core.a:libumfpack.a:libspqr.a:libcholmod.a:libklu.a:libbtf.a:libccolamd.a:libcamd.a:libcolamd.a:libamd.a:libcxsparse.a:libsuitesparseconfig.a:libpng16.a:libhdf5.a:libsndfile.a:libportaudio.a:libcurl.a
 $CXX -std=gnu++17 -fPIC -fvisibility=hidden \
   -O2 -mfpu=vfpv3 -mfloat-abi=hard -fstack-clash-protection \
   -o src/octave-cli -rdynamic -Wl,--exclude-libs,$EXCL \
@@ -41,6 +41,7 @@ $CXX -std=gnu++17 -fPIC -fvisibility=hidden \
   -L$SYS/lib libmex/.libs/liboctmex.a \
   libinterp/.libs/liboctinterp.a libinterp/.libs/liboctinterp.a -lgl2ps -lglpk -lqhull_r \
   liboctave/.libs/liboctave.a -lz liboctave/.libs/liboctave.a \
+  -lhdf5 -lsndfile -lportaudio -lcurl \
   -lsundials_sunlinsolklu -lsundials_ida -lsundials_nvecserial -lsundials_sunmatrixsparse \
   -lsundials_core -lumfpack -lspqr -lcholmod -lklu -lbtf -lccolamd -lcamd -lcolamd -lamd \
   -lcxsparse -lsuitesparseconfig -larpack -lqrupdate \

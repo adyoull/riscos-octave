@@ -2,7 +2,7 @@
 
 A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop application. It has its own windows, draws figures with the graphics hardware (EGL and RISC3D), and does its maths on every core of a multi-core machine (MWC).
 
-**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos8.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
+**Download:** see [Releases](https://github.com/adyoull/riscos-octave/releases). Unzip `Octave-11.3.0-riscos9.zip` with SparkFS or another unzipper that keeps RISC OS filetypes. It holds a folder called `Octave`, with `!Octave` and `Forge` (the Octave Forge packages) inside: keep them together, and double-click `!Octave`.
 
 ![Octave on the RISC OS desktop: console with a figure, Files and Study windows](screenshots/desktop.png)
 
@@ -29,11 +29,19 @@ A port of [GNU Octave](https://octave.org) 11.3.0 to RISC OS 5 as a desktop appl
 - The Study window builds a data study from menus (CSV import, tidy, plot, fit) and publishes it as a web page.
 - `publish`, `help`, `doc` and `pkg`. Zip and tar go through SparkFS.
 - JSON: `jsonencode` and `jsondecode` (RapidJSON).
+- Tab completion in the console: function and variable names, and file and folder names.
+- HDF5 files: `save -hdf5`, and loading MATLAB v7.3 `.mat` files.
+- Sound: `audioread`, `audiowrite` and `audioinfo` (WAV, AIFF, AU and other uncompressed formats, through libsndfile); `sound`, `audioplayer` and `playblocking` play through UnixLib's `/dev/dsp` (PortAudio). Recording isn't possible.
+- The internet: `urlread`, `urlwrite`, `webread` and `webwrite`, over https too, through the AcornSSL module.
+- Spreadsheets: `xlsread`/`xlswrite` (.xlsx) and `odsread`/`odswrite` (.ods) from the io package, through SparkFS. The old binary .xls format needs Java, so it can't be read.
 - Octave Forge packages, compiled code included (see below): control (with SLICOT), signal, statistics, optim, image, io, struct and datatypes (`table`, `datetime` and friends).
 - A user guide (HTML, in `!Octave.Guide`).
 
 Not yet working:
 - Java.
+
+| ![Spreadsheets, https, JSON from the web and sound, on an ARMX6](screenshots/riscos9-checks.png) |
+|---|
 
 | ![Side by side: a script in StrongED with the Octave mode, its figure, the console and the Workspace](screenshots/side-by-side.png) |
 |---|
@@ -61,9 +69,10 @@ RISC OS has no `dlopen` for Octave, so a package's compiled functions are in its
 - !MesaLibs (riscos-mesa 20.3.5-27 or later).
 - MWC, if you want multi-core maths.
 - SparkFS and NetSurf.
+- AcornSSL (it comes with RISC OS 5.28 and later), for https.
 - At least 128 MB of free memory.
 
-Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46) and on RISC OS on Linux.
+Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46), an ARMX6 (i.MX6, RISC OS 5, MWC 0.47) and on RISC OS on Linux.
 
 ## This repository
 | Folder | What's in it |
@@ -71,7 +80,8 @@ Tested on a Raspberry Pi 4 (RISC OS 5, MWC 0.46) and on RISC OS on Linux.
 | `patches/octave` | The RISC OS changes to Octave 11.3.0, as a `git format-patch` series, against tag `release-11-3-0`. They cover the desktop front end, RISC OS file names, EGL/RISC3D figures, MWC threads, and builds without shared libraries. |
 | `patches/openblas` | OpenBLAS 0.3.34: RISC OS detection, CPU count, no SysV IPC, no fork handler. |
 | `patches/gnulib` | One gnulib fix, against the commit Octave 11.3.0 bootstraps with. |
-| `patches/forge` | A change to the datatypes package: the time zone from RISC OS's territory settings. |
+| `patches/forge` | Changes to two packages: datatypes takes the time zone from RISC OS's territory settings; io reads and writes .xlsx and .ods through Octave's `unzip` and `zip` (SparkFS), not the `unzip` and `zip` commands. |
+| `patches/curl` | libcurl 8.11.1: a TLS backend for the AcornSSL module (`lib/vtls/acornssl.c`). |
 | `forge` | Scripts that compile the Octave Forge packages into `ForgeCode` files and lay out the `Forge` folder, with the `config.h` files their configure scripts would make. |
 | `build` | Scripts that fetch the sources, build every library and Octave, and make the zip. See `build/README.md`. |
 | `app/!Octave` | The application, without the program and the data tree: `!Run`, `!Boot`, `!Help`, sprites, guide, examples and licences. |

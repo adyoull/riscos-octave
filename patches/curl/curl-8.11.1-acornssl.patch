@@ -1,0 +1,520 @@
+diff --git a/lib/Makefile.inc b/lib/Makefile.inc
+index 1d3f69a..be057b7 100644
+--- a/lib/Makefile.inc
++++ b/lib/Makefile.inc
+@@ -43,6 +43,7 @@ LIB_VAUTH_HFILES =      \
+   vauth/vauth.h
+ 
+ LIB_VTLS_CFILES =           \
++  vtls/acornssl.c           \
+   vtls/bearssl.c            \
+   vtls/cipher_suite.c       \
+   vtls/gtls.c               \
+@@ -60,6 +61,7 @@ LIB_VTLS_CFILES =           \
+   vtls/x509asn1.c
+ 
+ LIB_VTLS_HFILES =           \
++  vtls/acornssl.h           \
+   vtls/bearssl.h            \
+   vtls/cipher_suite.h       \
+   vtls/gtls.h               \
+diff --git a/lib/curl_setup.h b/lib/curl_setup.h
+index 50b4479..29e9005 100644
+--- a/lib/curl_setup.h
++++ b/lib/curl_setup.h
+@@ -742,7 +742,7 @@
+ 
+ #if defined(USE_GNUTLS) || defined(USE_OPENSSL) || defined(USE_MBEDTLS) || \
+   defined(USE_WOLFSSL) || defined(USE_SCHANNEL) || defined(USE_SECTRANSP) || \
+-  defined(USE_BEARSSL) || defined(USE_RUSTLS)
++  defined(USE_BEARSSL) || defined(USE_RUSTLS) || defined(USE_ACORNSSL)
+ #define USE_SSL    /* SSL support has been enabled */
+ #endif
+ 
+diff --git a/lib/vtls/acornssl.c b/lib/vtls/acornssl.c
+new file mode 100644
+index 0000000..651c575
+--- /dev/null
++++ b/lib/vtls/acornssl.c
+@@ -0,0 +1,425 @@
++/***************************************************************************
++ *                                  _   _ ____  _
++ *  Project                     ___| | | |  _ \| |
++ *                             / __| | | | |_) | |
++ *                            | (__| |_| |  _ <| |___
++ *                             \___|\___/|_| \_\_____|
++ *
++ * Copyright (C) Daniel Stenberg, <daniel@haxx.se>, et al.
++ *
++ * This software is licensed as described in the file COPYING, which
++ * you should have received as part of this distribution. The terms
++ * are also available at https://curl.se/docs/copyright.html.
++ *
++ * SPDX-License-Identifier: curl
++ *
++ ***************************************************************************/
++
++/*
++ * TLS on RISC OS through the AcornSSL module (RISC OS 5.28 or later;
++ * AcornSSL 1.09 and later also do TLS 1.3).
++ *
++ *  - AcornSSL_CreateSession takes over the connected socket (the Internet
++ *    module's handle behind UnixLib's file descriptor) and does the TLS
++ *    reading and writing on it itself.
++ *  - SO_ACORNSSL_HOSTNAME gives the name for SNI and for the certificate
++ *    check.  AcornSSL checks certificates against its own store; if it
++ *    can't verify one, its own desktop task asks the user ("Accept always"
++ *    remembers the answer).  The CA options of curl have no effect.
++ *  - The handshake happens inside Recv/Send: until it is over they fail
++ *    with ENOTCONN.  The session is non-blocking (FIONBIO), and while it
++ *    waits this backend calls Curl_acornssl_wait_hook, so a desktop
++ *    program can keep polling the Wimp (else the certificate question
++ *    could never be answered).
++ *
++ * Because AcornSSL reads the socket itself, the socket being readable says
++ * little about whether decrypted data is there, so the waits here are short
++ * sleeps around the SWIs rather than poll() on the socket.
++ */
++
++#include "curl_setup.h"
++
++#ifdef USE_ACORNSSL
++
++#include <kernel.h>
++#include <unistd.h>
++
++#include "acornssl.h"
++#include "urldata.h"
++#include "sendf.h"
++#include "vtls.h"
++#include "vtls_int.h"
++#include "connect.h"
++#include "select.h"
++#include "multiif.h"
++#include "curl_printf.h"
++#include "rand.h"
++
++/* The last #include files should be: */
++#include "curl_memory.h"
++#include "memdebug.h"
++
++/* UnixLib: the RISC OS socket handle behind a file descriptor */
++extern int __get_ro_socket(int sockfd);
++
++#define XAcornSSL_Ioctl          (0x050F81 | 0x20000)
++#define XAcornSSL_Close          (0x050F84 | 0x20000)
++#define XAcornSSL_Recv           (0x050F87 | 0x20000)
++#define XAcornSSL_CreateSession  (0x050F88 | 0x20000)
++#define XAcornSSL_Setsockopt     (0x050F8B | 0x20000)
++#define XAcornSSL_Version        (0x050F8D | 0x20000)
++#define XAcornSSL_Send           (0x050F8F | 0x20000)
++#define CreateSession_New        0
++#define SO_ACORNSSL_HOSTNAME     0x11E0
++#define ACORNSSL_SOL_SOCKET      0xFFFF
++#define ACORNSSL_FIONBIO         0x8004667E /* _IOW('f', 126, int) */
++#define ACORNSSL_MSG_PEEK        0x2
++
++/* Internet module errors are 0x20E00 + a BSD errno */
++#define DCI4_BASE        0x20E00
++#define DCI4_EINTR       4
++#define DCI4_EWOULDBLOCK 35
++#define DCI4_EINPROGRESS 36
++#define DCI4_ENOTCONN    57
++
++/* The handshake allows time for the user to answer AcornSSL's question */
++#define ACORNSSL_HANDSHAKE_MS (5 * 60 * 1000)
++#define ACORNSSL_POLL_US      5000
++
++void (*Curl_acornssl_wait_hook)(void) = NULL;
++
++struct acornssl_backend_data {
++  int handle;           /* AcornSSL session, or -1 */
++  BIT(active);
++};
++
++static int dci4_errno(const _kernel_oserror *e)
++{
++  return (e->errnum & ~0xFF) == DCI4_BASE ? (int)(e->errnum & 0xFF) : -1;
++}
++
++static bool is_retry(const _kernel_oserror *e)
++{
++  int err = dci4_errno(e);
++  return err == DCI4_EWOULDBLOCK || err == DCI4_ENOTCONN ||
++         err == DCI4_EINPROGRESS || err == DCI4_EINTR;
++}
++
++static _kernel_oserror *acornssl_io(int swi, int handle, void *buf, int len,
++                                    int flags, int *done)
++{
++  _kernel_swi_regs r;
++  _kernel_oserror *e;
++  r.r[0] = handle;
++  r.r[1] = (int)buf;
++  r.r[2] = len;
++  r.r[3] = flags;
++  e = _kernel_swi(swi, &r, &r);
++  *done = e ? -1 : r.r[0];
++  return e;
++}
++
++/* Let the rest of the program run for a moment. */
++static void acornssl_wait(void)
++{
++  if(Curl_acornssl_wait_hook)
++    Curl_acornssl_wait_hook();
++  usleep(ACORNSSL_POLL_US);
++}
++
++static CURLcode acornssl_start(struct Curl_cfilter *cf,
++                               struct Curl_easy *data)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  curl_socket_t sockfd = Curl_conn_cf_get_socket(cf, data);
++  const char *host = connssl->peer.sni ? connssl->peer.sni :
++                     connssl->peer.hostname;
++  _kernel_swi_regs r;
++  _kernel_oserror *e;
++  int one = 1;
++
++  if(_kernel_swi(XAcornSSL_Version, &r, &r)) {
++    failf(data, "AcornSSL: secure connections need the AcornSSL module "
++          "(RISC OS 5.28 or later)");
++    return CURLE_SSL_CONNECT_ERROR;
++  }
++
++  r.r[0] = __get_ro_socket(sockfd);
++  r.r[1] = CreateSession_New;
++  r.r[2] = 0;
++  e = _kernel_swi(XAcornSSL_CreateSession, &r, &r);
++  if(e) {
++    failf(data, "AcornSSL: %s", e->errmess);
++    return CURLE_SSL_CONNECT_ERROR;
++  }
++  backend->handle = r.r[0];
++  backend->active = TRUE;
++
++  /* SNI, and the certificate must be for this name */
++  if(host) {
++    r.r[0] = backend->handle;
++    r.r[1] = ACORNSSL_SOL_SOCKET;
++    r.r[2] = SO_ACORNSSL_HOSTNAME;
++    r.r[3] = (int)host;
++    r.r[4] = sizeof(const char *);
++    e = _kernel_swi(XAcornSSL_Setsockopt, &r, &r);
++    if(e) {
++      failf(data, "AcornSSL: host name: %s", e->errmess);
++      return CURLE_SSL_CONNECT_ERROR;
++    }
++  }
++
++  r.r[0] = backend->handle;
++  r.r[1] = ACORNSSL_FIONBIO;
++  r.r[2] = (int)&one;
++  e = _kernel_swi(XAcornSSL_Ioctl, &r, &r);
++  if(e) {
++    failf(data, "AcornSSL: FIONBIO: %s", e->errmess);
++    return CURLE_SSL_CONNECT_ERROR;
++  }
++  connssl->connecting_state = ssl_connect_2;
++  return CURLE_OK;
++}
++
++/* The handshake: until it is over, Recv fails with ENOTCONN. */
++static CURLcode acornssl_handshake(struct Curl_cfilter *cf,
++                                   struct Curl_easy *data)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  struct curltime start = Curl_now();
++  unsigned char peek;
++  int got;
++
++  for(;;) {
++    _kernel_oserror *e = acornssl_io(XAcornSSL_Recv, backend->handle, &peek,
++                                     1, ACORNSSL_MSG_PEEK, &got);
++    /* data waiting, closed (0), or nothing yet: the handshake is over */
++    if(!e || dci4_errno(e) == DCI4_EWOULDBLOCK)
++      break;
++    if(!is_retry(e)) {
++      failf(data, "AcornSSL: %s", e->errmess);
++      return CURLE_SSL_CONNECT_ERROR;
++    }
++    if(Curl_timediff(Curl_now(), start) > ACORNSSL_HANDSHAKE_MS) {
++      failf(data, "AcornSSL: the secure connection timed out");
++      return CURLE_OPERATION_TIMEDOUT;
++    }
++    acornssl_wait();
++  }
++  connssl->connecting_state = ssl_connect_done;
++  return CURLE_OK;
++}
++
++static CURLcode acornssl_connect_common(struct Curl_cfilter *cf,
++                                        struct Curl_easy *data, bool *done)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  CURLcode result;
++
++  if(connssl->state == ssl_connection_complete) {
++    *done = TRUE;
++    return CURLE_OK;
++  }
++  if(connssl->connecting_state == ssl_connect_1) {
++    result = acornssl_start(cf, data);
++    if(result)
++      return result;
++  }
++  if(connssl->connecting_state == ssl_connect_2) {
++    result = acornssl_handshake(cf, data);
++    if(result)
++      return result;
++  }
++  connssl->state = ssl_connection_complete;
++  connssl->connecting_state = ssl_connect_1;
++  *done = TRUE;
++  return CURLE_OK;
++}
++
++static CURLcode acornssl_connect(struct Curl_cfilter *cf,
++                                 struct Curl_easy *data)
++{
++  bool done = FALSE;
++  return acornssl_connect_common(cf, data, &done);
++}
++
++static CURLcode acornssl_connect_nonblocking(struct Curl_cfilter *cf,
++                                             struct Curl_easy *data,
++                                             bool *done)
++{
++  return acornssl_connect_common(cf, data, done);
++}
++
++static ssize_t acornssl_recv(struct Curl_cfilter *cf, struct Curl_easy *data,
++                             char *buf, size_t len, CURLcode *err)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  _kernel_oserror *e;
++  int got;
++
++  *err = CURLE_OK;
++  if(len > INT_MAX)
++    len = INT_MAX;
++  e = acornssl_io(XAcornSSL_Recv, backend->handle, buf, (int)len, 0, &got);
++  if(!e)
++    return got;                         /* 0: the server closed it */
++  if(is_retry(e)) {
++    *err = CURLE_AGAIN;
++    return -1;
++  }
++  failf(data, "AcornSSL: %s", e->errmess);
++  *err = CURLE_RECV_ERROR;
++  return -1;
++}
++
++static ssize_t acornssl_send(struct Curl_cfilter *cf, struct Curl_easy *data,
++                             const void *mem, size_t len, CURLcode *err)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  _kernel_oserror *e;
++  int done;
++
++  *err = CURLE_OK;
++  if(len > INT_MAX)
++    len = INT_MAX;
++  e = acornssl_io(XAcornSSL_Send, backend->handle, (void *)mem, (int)len, 0,
++                  &done);
++  if(!e && done > 0)
++    return done;
++  if(!e || is_retry(e)) {
++    *err = CURLE_AGAIN;
++    return -1;
++  }
++  failf(data, "AcornSSL: %s", e->errmess);
++  *err = CURLE_SEND_ERROR;
++  return -1;
++}
++
++/* Decrypted data AcornSSL holds already (the socket may not be readable). */
++static bool acornssl_data_pending(struct Curl_cfilter *cf,
++                                  const struct Curl_easy *data)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  unsigned char peek;
++  int got;
++  (void)data;
++  if(!backend || !backend->active)
++    return FALSE;
++  return !acornssl_io(XAcornSSL_Recv, backend->handle, &peek, 1,
++                      ACORNSSL_MSG_PEEK, &got) && got > 0;
++}
++
++/* AcornSSL reads the socket itself: tell the transfer loop not to wait on
++   it for long, so data AcornSSL has buffered is fetched soon. */
++static void acornssl_adjust_pollset(struct Curl_cfilter *cf,
++                                    struct Curl_easy *data,
++                                    struct easy_pollset *ps)
++{
++  Curl_ssl_adjust_pollset(cf, data, ps);
++  Curl_expire(data, 10, EXPIRE_RUN_NOW);
++}
++
++static CURLcode acornssl_shutdown(struct Curl_cfilter *cf,
++                                  struct Curl_easy *data,
++                                  bool send_shutdown, bool *done)
++{
++  (void)cf;
++  (void)data;
++  (void)send_shutdown;
++  /* AcornSSL_Close (in close) sends close_notify */
++  *done = TRUE;
++  return CURLE_OK;
++}
++
++static void acornssl_close(struct Curl_cfilter *cf, struct Curl_easy *data)
++{
++  struct ssl_connect_data *connssl = cf->ctx;
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  (void)data;
++  if(backend && backend->active) {
++    _kernel_swi_regs r;
++    /* sends close_notify; the socket itself stays open for curl to close */
++    r.r[0] = backend->handle;
++    _kernel_swi(XAcornSSL_Close, &r, &r);
++    backend->active = FALSE;
++    backend->handle = -1;
++  }
++}
++
++static size_t acornssl_version(char *buffer, size_t size)
++{
++  _kernel_swi_regs r;
++  if(!_kernel_swi(XAcornSSL_Version, &r, &r))
++    return msnprintf(buffer, size, "AcornSSL/%d.%02d", r.r[0] / 100,
++                     r.r[0] % 100);
++  return msnprintf(buffer, size, "AcornSSL");
++}
++
++static void *acornssl_get_internals(struct ssl_connect_data *connssl,
++                                    CURLINFO info)
++{
++  struct acornssl_backend_data *backend =
++    (struct acornssl_backend_data *)connssl->backend;
++  (void)info;
++  return backend ? &backend->handle : NULL;
++}
++
++/* curl uses this for NTLM, WebSocket keys and the like: /dev/urandom */
++static CURLcode acornssl_random(struct Curl_easy *data,
++                                unsigned char *entropy, size_t length)
++{
++  FILE *f = fopen("/dev/urandom", "rb");
++  size_t got = 0;
++  (void)data;
++  if(f) {
++    got = fread(entropy, 1, length, f);
++    fclose(f);
++  }
++  return got == length ? CURLE_OK : CURLE_FAILED_INIT;
++}
++
++const struct Curl_ssl Curl_ssl_acornssl = {
++  { CURLSSLBACKEND_NONE, "acornssl" }, /* info */
++
++  SSLSUPP_HTTPS_PROXY,
++
++  sizeof(struct acornssl_backend_data),
++
++  Curl_none_init,                  /* init */
++  Curl_none_cleanup,               /* cleanup */
++  acornssl_version,                /* version */
++  Curl_none_check_cxn,             /* check_cxn */
++  acornssl_shutdown,               /* shutdown */
++  acornssl_data_pending,           /* data_pending */
++  acornssl_random,                 /* random */
++  Curl_none_cert_status_request,   /* cert_status_request */
++  acornssl_connect,                /* connect */
++  acornssl_connect_nonblocking,    /* connect_nonblocking */
++  acornssl_adjust_pollset,         /* adjust_pollset */
++  acornssl_get_internals,          /* get_internals */
++  acornssl_close,                  /* close_one */
++  Curl_none_close_all,             /* close_all */
++  Curl_none_set_engine,            /* set_engine */
++  Curl_none_set_engine_default,    /* set_engine_default */
++  Curl_none_engines_list,          /* engines_list */
++  Curl_none_false_start,           /* false_start */
++  NULL,                            /* sha256sum */
++  NULL,                            /* associate_connection */
++  NULL,                            /* disassociate_connection */
++  acornssl_recv,                   /* recv decrypted data */
++  acornssl_send,                   /* send data to encrypt */
++  NULL,                            /* get_channel_binding */
++};
++
++#endif /* USE_ACORNSSL */
+diff --git a/lib/vtls/acornssl.h b/lib/vtls/acornssl.h
+new file mode 100644
+index 0000000..9cf2f4f
+--- /dev/null
++++ b/lib/vtls/acornssl.h
+@@ -0,0 +1,17 @@
++#ifndef HEADER_CURL_ACORNSSL_H
++#define HEADER_CURL_ACORNSSL_H
++/***************************************************************************
++ * TLS on RISC OS through the AcornSSL module.
++ *
++ * SPDX-License-Identifier: curl
++ ***************************************************************************/
++#include "curl_setup.h"
++
++#ifdef USE_ACORNSSL
++extern const struct Curl_ssl Curl_ssl_acornssl;
++/* Called while a secure connection waits (a desktop program polls the
++   Wimp here, so AcornSSL's certificate question can be answered). */
++extern void (*Curl_acornssl_wait_hook)(void);
++#endif
++
++#endif /* HEADER_CURL_ACORNSSL_H */
+diff --git a/lib/vtls/vtls.c b/lib/vtls/vtls.c
+index 61b407a..fa3aacf 100644
+--- a/lib/vtls/vtls.c
++++ b/lib/vtls/vtls.c
+@@ -62,7 +62,8 @@
+ #include "schannel.h"       /* Schannel SSPI version */
+ #include "sectransp.h"      /* Secure Transport (Darwin) version */
+ #include "mbedtls.h"        /* mbedTLS versions */
+-#include "bearssl.h"        /* BearSSL versions */
++#include "bearssl.h"
++#include "acornssl.h"        /* BearSSL versions */
+ #include "rustls.h"         /* Rustls versions */
+ 
+ #include "slist.h"
+@@ -1395,6 +1396,8 @@ const struct Curl_ssl *Curl_ssl =
+   &Curl_ssl_schannel;
+ #elif defined(USE_BEARSSL)
+   &Curl_ssl_bearssl;
++#elif defined(USE_ACORNSSL)
++  &Curl_ssl_acornssl;
+ #else
+ #error "Missing struct Curl_ssl for selected SSL backend"
+ #endif
+@@ -1423,6 +1426,9 @@ static const struct Curl_ssl *available_backends[] = {
+ #endif
+ #if defined(USE_RUSTLS)
+   &Curl_ssl_rustls,
++#endif
++#if defined(USE_ACORNSSL)
++  &Curl_ssl_acornssl,
+ #endif
+   NULL
+ };

@@ -35,11 +35,19 @@ Built into the program (each licence is in the file of that name):
   stb_image 2.34,      public domain or MIT: stb
   stb_image_write 1.19
   gnulib               GPL v3 or later (part of Octave's source)
-  UnixLib 5.0.3.13     the C library: UnixLib
+  UnixLib 5.0.3.14     the C library: UnixLib
   libgfortran          GCC 10.2's Fortran runtime, under the GPL v3 with
                        the GCC Runtime Library Exception
 
   RapidJSON 297637bc   MIT: RapidJSON (jsonencode, jsondecode)
+  HDF5 1.14.6          BSD-style (The HDF Group): HDF5
+                       (save -hdf5, MATLAB v7.3 .mat files)
+  libsndfile 1.2.2     LGPL v2.1 or later: libsndfile
+                       (audioread, audiowrite, audioinfo)
+  PortAudio 19.7.0     MIT-style: PortAudio (sound, audioplayer)
+  libcurl 8.11.1       curl licence (MIT-style): curl (urlread,
+                       urlwrite, webread, webwrite); its AcornSSL part is
+                       the port's own, under the same licence
 
 In the Forge folder beside !Octave: Octave Forge packages, each under its
 own licence, in its folder's packinfo.COPYING (control, signal, io,

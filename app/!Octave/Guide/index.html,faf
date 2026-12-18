@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos8</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos9</span>
 </div>
 </header>
 <main>
@@ -206,6 +206,7 @@ octave:3&gt; plot (x, sin (x))</pre>
 <tr><th>Key</th><th>Does</th></tr>
 <tr><td><kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Go back through the commands you've typed, to use one again.</td></tr>
 <tr><td><kbd>&larr;</kbd> <kbd>&rarr;</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>Move along the line.</td></tr>
+<tr><td><kbd>Tab</kbd></td><td>Completes the name you're typing: a function, a variable, a file or a folder (a <code>/</code> follows a folder). If several fit, it fills in what they share, or lists them above the prompt.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>U</kbd></td><td>Clears the line.</td></tr>
 <tr><td><kbd>Escape</kbd></td><td>Clears the line; while a command runs, stops it.</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>Copy what you've selected, and paste, through the RISC OS clipboard.</td></tr>
@@ -644,10 +645,25 @@ y = filtfilt (b, a, x);</pre>
 <h4>Sparse matrices and stiff equations</h4>
 <p>Octave on RISC OS includes SuiteSparse and SUNDIALS, so sparse matrices work as on any other system: <code>\</code>, <code>lu</code>, <code>chol</code> and <code>qr</code> on a sparse matrix use UMFPACK, CHOLMOD and SPQR, and the stiff solvers <code>ode15s</code> and <code>ode15i</code> (and <code>decic</code>, for their starting values) use SUNDIALS, with KLU when you give a sparse Jacobian.</p>
 <div class="box tip"><b class="label">TIP</b>If <code>ode15s</code> stops at once with "IDASolve failed", its first step was too big for the problem (this happens in Octave on every system). Give it a small one: <code>ode15s (f, tspan, y0, odeset ("InitialStep", 1e-6))</code>.</div>
+<h4>Other file formats, sound and the internet</h4>
+<table>
+<tr><th>To</th><th>Type</th></tr>
+<tr><td>Save variables in an HDF5 file, and load one</td><td><code>save -hdf5 results.h5 x y</code> &middot; <code>load results.h5</code></td></tr>
+<tr><td>Load a MATLAB v7.3 <code>.mat</code> file</td><td><code>load data.mat</code> (older .mat files work too)</td></tr>
+<tr><td>Read and write sound files (WAV, AIFF, AU and other uncompressed formats)</td><td><code>[y, fs] = audioread ("tone.wav");</code> &middot; <code>audiowrite ("out.wav", y, fs)</code> &middot; <code>audioinfo ("tone.wav")</code></td></tr>
+<tr><td>Play a sound</td><td><code>sound (y, fs)</code> &middot; <code>p = audioplayer (y, fs); playblocking (p)</code></td></tr>
+<tr><td>Fetch a web page or file, https too</td><td><code>s = urlread ("https://www.riscosopen.org/");</code> &middot; <code>urlwrite (url, "page.html")</code></td></tr>
+<tr><td>Read data from a web service</td><td><code>d = jsondecode (webread (url));</code> (<code>webread</code> gives JSON as text)</td></tr>
+<tr><td>Read and write spreadsheets</td><td><code>pkg load io</code>, then <code>[num, txt, raw] = xlsread ("data.xlsx", "Sheet1");</code> &middot; <code>xlswrite ("out.xlsx", A)</code> &middot; <code>odsread</code> and <code>odswrite</code> for .ods</td></tr>
+</table>
+<div class="box rem"><b class="label">REMEMBER</b>Secure (https) connections go through RISC OS's AcornSSL module, which checks each site's certificate. If it can't, AcornSSL asks you in a box of its own whether to go on. Spreadsheets are unpacked and packed with SparkFS, so it must be loaded.</div>
 <h4>Not there yet</h4>
 <table>
 <tr><th>Missing</th><th>What happens</th></tr>
 <tr><td>Java</td><td>Not in this version.</td></tr>
+<tr><td>Recording sound (<code>audiorecorder</code>)</td><td>RISC OS's sound system only plays here.</td></tr>
+<tr><td>Old binary Excel files (.xls)</td><td>They need Java. Save them as .xlsx or .ods first.</td></tr>
+<tr><td>FLAC, Ogg and MP3 sound files</td><td>Not in this version: use WAV or AIFF.</td></tr>
 </table>
 
 <!-- ======================================================================= -->
