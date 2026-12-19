@@ -48,6 +48,9 @@ Built into the program (each licence is in the file of that name):
   libcurl 8.11.1       curl licence (MIT-style): curl (urlread,
                        urlwrite, webread, webwrite); its AcornSSL part is
                        the port's own, under the same licence
+  libjdklink 1.5        GPL 2 with the Classpath Exception (RISC OS
+                       OpenJDK port): libjdklink (Java through
+                       !OpenJDK's OpenJDKLink)
 
 In the Forge folder beside !Octave: Octave Forge packages, each under its
 own licence, in its folder's packinfo.COPYING (control, signal, io,

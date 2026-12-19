@@ -1,5 +1,17 @@
 # Changes
 
+## 11.3.0-riscos10 (19 December 2026)
+New:
+- **Java.** `javaObject`, `javaMethod`, `javaArray`, `java_get`/`java_set`, `javaaddpath`, `javaclasspath`, `usejava ("jvm")` and Java exceptions as Octave errors work with **!OpenJDK 25.0.5-riscos1.2 or later**. Octave doesn't run a Java VM itself. Instead, libjdklink (from the RISC OS OpenJDK port, in `!Octave.lib`) passes each Java call to !OpenJDK's OpenJDKLink task, which starts on the first Java call. It quits by itself 2 minutes after the last program has finished with it (`OpenJDK$LinkLinger`). Octave keeps the desktop running while it waits for Java, and rests the machine during long Java calls.
+  - Without !OpenJDK, Octave starts as before and Java calls give "Java isn't available: Java needs !OpenJDK …".
+  - If OpenJDKLink is quit while Octave uses it, the next Java call says "Java stopped: …" and the one after starts Java again.
+  - Each Java call goes to another task, so keep bulk work on the Java side. One call takes about 15 ms on a Pi 4, and 75 ms on an ARMX6.
+  - Not yet: Java calling back into Octave (listeners and callbacks).
+  - `Octave$JavaTrace` (a file name) logs Octave's side of each Java wait, for reports.
+- `*Set Octave$RunFile name ` with a trailing space now works.
+
+Built with UnixLib 5.0.3.14 and libjdklink 1.5.
+
 ## 11.3.0-riscos9 (18 December 2026)
 New:
 - **Tab completion** in the console: Tab completes the word before the cursor with function, variable and keyword names, and with file and folder names (a `/` follows a folder). If several fit, Tab fills in what they share, or lists them.

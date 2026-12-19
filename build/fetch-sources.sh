@@ -25,6 +25,8 @@ clone curl       https://github.com/curl/curl.git                 curl-8_11_1
 [ -f curl/.riscos-patched ] || {
   git -C curl apply "$REPO"/patches/curl/curl-8.11.1-acornssl.patch
   touch curl/.riscos-patched; }
+# libjdklink (Octave's Java link) from the RISC OS OpenJDK port.
+clone riscos-openjdk https://github.com/adyoull/riscos-openjdk.git v25.0.5-riscos1.2
 # gnulib: the commit Octave 11.3.0 was bootstrapped against.
 if [ ! -d gnulib ]; then
   git clone https://github.com/coreutils/gnulib.git gnulib

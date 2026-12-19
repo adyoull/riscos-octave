@@ -47,6 +47,7 @@ $CXX -std=gnu++17 -fPIC -fvisibility=hidden \
   -lcxsparse -lsuitesparseconfig -larpack -lqrupdate \
   -lfftw3_threads -lfftw3 -lfftw3f_threads -lfftw3f \
   -L$W/out/lib -l:libopenblas.so.0 \
+  -Wl,--no-as-needed $W/out/lib/libjdklink.so $(riscos-mixed-exports $W/out/lib/libjdklink.so) \
   -L$D/lib/shared -l:libEGL.so.1 -l:libGLU.so.1 -l:libMesaGPU.so.1 -Wl,-rpath-link=$D/lib/shared \
   -lpcre2-8 -ldl -lgfortran libgnu/.libs/libgnu.a -lfreetype -lpng16 -lz -lpthread -lm -pthread
 mkdir -p $W/out

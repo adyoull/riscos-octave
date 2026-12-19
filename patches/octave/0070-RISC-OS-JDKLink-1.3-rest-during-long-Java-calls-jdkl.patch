@@ -1,0 +1,135 @@
+From ed796cca9373b2f27d497e385e43f96036d179f8 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:10:57 +0200
+Subject: [PATCH] RISC OS: JDKLink 1.3: rest during long Java calls,
+ jdklink_lost
+
+riscos_wimp::poll_idle (cs) does one Wimp_PollIdle then drains events.
+ov-java uses jdklink_set_wait_hook2: poll_now while a reply is under 2 cs
+old, poll_idle (3) after that; a lost server is seen with jdklink_lost ().
+
+---
+ libinterp/octave-value/ov-java.cc | 13 +++++++++----
+ liboctave/util/riscos-wimp.cc     | 30 ++++++++++++++++++++++++++++--
+ liboctave/util/riscos-wimp.h      |  4 ++++
+ 3 files changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/libinterp/octave-value/ov-java.cc b/libinterp/octave-value/ov-java.cc
+index 11a86ca..40bb972 100644
+--- a/libinterp/octave-value/ov-java.cc
++++ b/libinterp/octave-value/ov-java.cc
+@@ -93,9 +93,14 @@
+ #  include "riscos-wimp.h"
+ 
+ static void
+-riscos_java_wait ()
++riscos_java_wait (unsigned waited_cs)
+ {
+-  octave::riscos_wimp::poll_now ();
++  // A quick reply comes within the first polls; past 2 cs the call is a
++  // long one, so rest between looks.
++  if (waited_cs < 2)
++    octave::riscos_wimp::poll_now ();
++  else
++    octave::riscos_wimp::poll_idle (3);
+ }
+ #endif
+ 
+@@ -702,7 +707,7 @@ initialize_jvm ()
+   // which takes libjvm's place and passes each JNI call to a Java task of
+   // its own.  While it waits, the desktop must keep running, or that task
+   // never gets the processor.
+-  jdklink_set_wait_hook (riscos_java_wait);
++  jdklink_set_wait_hook2 (riscos_java_wait);
+   JNI_CreateJavaVM_t create_vm
+     = reinterpret_cast<JNI_CreateJavaVM_t> (JNI_CreateJavaVM);
+   JNI_GetCreatedJavaVMs_t get_vm = JNI_GetCreatedJavaVMs;
+@@ -1031,7 +1036,7 @@ check_exception (JNIEnv *jni_env)
+   // JDKLink: if Java's link server (a task of its own) was quit, calls give
+   // NULL with no exception.  Drop the VM, so the next Java call starts
+   // the server again, and say what happened.
+-  else if (std::strstr (jdklink_error (), "link server was quit"))
++  else if (jdklink_lost ())
+     {
+       std::string msg = jdklink_error ();
+       terminate_jvm ();
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 3e25d6a..df01448 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -1200,7 +1200,7 @@ data_load (int *blk)
+ 
+ // One Wimp_Poll.  Returns the reason.
+ static int
+-poll_once (bool block_wait)
++poll_once (bool block_wait, int idle_cs = 0)
+ {
+   read_output ();
+ 
+@@ -1208,7 +1208,18 @@ poll_once (bool block_wait)
+   _kernel_swi_regs r;
+   r.r[0] = (block_wait && ! s_dragging && ! s_track_motion ? 1 : 0);   // nulls when dragging
+   r.r[1] = reinterpret_cast<int> (blk);
+-  int reason = swi_r0 (Wimp_Poll, r);
++  int reason;
++  if (idle_cs > 0 && ! block_wait)
++    {
++      // Wimp_PollIdle: a null event no sooner than idle_cs from now, so
++      // the machine can rest while Octave waits on another task.
++      int now = 0;
++      _swix (OS_ReadMonotonicTime, _OUT (0), &now);
++      r.r[2] = now + idle_cs;
++      reason = swi_r0 (Wimp_PollIdle, r);
++    }
++  else
++    reason = swi_r0 (Wimp_Poll, r);
+   if (s_dbg && (reason == 10 || (reason == 2 && blk[0] != s_console)))
+     dbg ("event %d: window %d, %d %d %d %d, scroll %d %d, behind %d, %d %d",
+          reason, blk[0], blk[1], blk[2], blk[3], blk[4], blk[5], blk[6],
+@@ -1602,6 +1613,20 @@ poll_now ()
+       break;
+ }
+ 
++void
++poll_idle (int cs)
++{
++  if (! s_active)
++    return;
++
++  // One rest of up to cs centiseconds, then whatever else is waiting.
++  if (poll_once (false, cs) == 0)
++    return;
++  for (int k = 0; k < 32; k++)
++    if (poll_once (false) == 0)
++      break;
++}
++
+ static void
+ signal_hook ()
+ {
+@@ -4041,6 +4066,7 @@ std::string read_line (const std::string&, bool& eof) { eof = true; return ""; }
+ void clear () { }
+ int columns () { return 80; }
+ void poll_now () { }
++void poll_idle (int) { }
+ void loading_poll () { }
+ void add_window (int, const window_handler&) { }
+ void on_drag_end (const std::function<void (int *)>&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 11ef47d..15b85fc 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -56,6 +56,10 @@ extern OCTAVE_API int columns ();
+ // Deal with waiting Wimp events now, without blocking (safe in the middle
+ // of a computation: only redraws, window moves and key buffering).
+ extern OCTAVE_API void poll_now ();
++
++// As poll_now, but the first poll is a Wimp_PollIdle that returns no
++// sooner than CS centiseconds from now unless an event comes.
++extern OCTAVE_API void poll_idle (int cs);
+ // While Octave starts (until the first prompt): poll the Wimp if it is
+ // time to, so the desktop doesn't stop.  Cheap to call often.
+ extern OCTAVE_API void loading_poll ();
+-- 
+2.43.0
+

@@ -1,0 +1,47 @@
+From af3b3f25225aac14fd3a93e25e5e2a3b7ac7b83c Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:29:02 +0200
+Subject: [PATCH] RISC OS: when JDKLink's server was quit, drop the VM and
+ say so
+
+libjdklink 1.2 gives NULL with no exception once the server has gone and
+sets jdklink_error ().  check_exception now ends the VM (so the next Java
+call starts the server again) and reports "Java stopped: ...".
+
+---
+ libinterp/octave-value/ov-java.cc | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/libinterp/octave-value/ov-java.cc b/libinterp/octave-value/ov-java.cc
+index cf9d4b1..11a86ca 100644
+--- a/libinterp/octave-value/ov-java.cc
++++ b/libinterp/octave-value/ov-java.cc
+@@ -37,6 +37,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <array>
+ #include <clocale>
+ #include <fstream>
+@@ -1026,6 +1027,17 @@ check_exception (JNIEnv *jni_env)
+ 
+       error ("[java] %s", msg.c_str ());
+     }
++#if defined (__riscos)
++  // JDKLink: if Java's link server (a task of its own) was quit, calls give
++  // NULL with no exception.  Drop the VM, so the next Java call starts
++  // the server again, and say what happened.
++  else if (std::strstr (jdklink_error (), "link server was quit"))
++    {
++      std::string msg = jdklink_error ();
++      terminate_jvm ();
++      error ("Java stopped: %s", msg.c_str ());
++    }
++#endif
+   else
+     retval = Matrix ();
+ 
+-- 
+2.43.0
+

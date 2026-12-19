@@ -1,4 +1,4 @@
-GNU Octave 11.3.0 for RISC OS (11.3.0-riscos9, 18 Dec 2026)
+GNU Octave 11.3.0 for RISC OS (11.3.0-riscos10, 19 Dec 2026)
 =============================================================
 
 Octave is a high-level language for numerical computing, mostly
@@ -74,6 +74,10 @@ What you get
   - Spreadsheets, after "pkg load io": xlsread and xlswrite (.xlsx),
     odsread and odswrite (.ods), through SparkFS.  Old .xls files need
     Java: save them as .xlsx or .ods first.
+  - Java, with !OpenJDK 25.0.5-riscos1.2 or later: javaObject,
+    javaMethod, javaArray and the rest.  The calls go to !OpenJDK's
+    OpenJDKLink task, which starts on the first one and quits by itself
+    when no program needs it.  Java can't call back into Octave yet.
   - publish, help and doc; zip, tar and friends through SparkFS.
   - Examples: a climate study's data, complex numbers, signals, a
     figure with controls (uitest), a function to debug (dbgdemo) and a
@@ -90,6 +94,7 @@ Requirements
   - !SparkFS for zip and tar archives and spreadsheets; NetSurf for the
     guide and reports.
   - AcornSSL (RISC OS 5.28 and later) for https.
+  - !OpenJDK 25.0.5-riscos1.2 or later for Java (optional).
   - A 128 MB WimpSlot; more for big data.
 
 Tested on a Raspberry Pi 4 with RISC OS 5 and MWC, an ARMX6 (i.MX6) and on RISC OS on

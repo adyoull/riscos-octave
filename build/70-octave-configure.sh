@@ -45,11 +45,11 @@ sed -i 's#/\* \#undef HAVE_GL2PS_H \*/#\#define HAVE_GL2PS_H 1#; s#/\* \#undef H
 # (66-rapidjson.sh); make sure configure's result says so.
 sed -i 's#/\* \#undef HAVE_RAPIDJSON \*/#\#define HAVE_RAPIDJSON 1#; s#/\* \#undef HAVE_RAPIDJSON_PRETTYWRITER \*/#\#define HAVE_RAPIDJSON_PRETTYWRITER 1#' config.h
 # HDF5, libsndfile, PortAudio and libcurl are static in $SYS (67-hdf5-audio-
-# curl.sh) and need extra libraries configure's link tests don't add, so
+# curl.sh), and Java goes through libjdklink (68-jdklink.sh); they need extra libraries configure's link tests don't add, so
 # they're configured out above and switched on here; 80-octave-build.sh
 # links them.  (HAVE_HDF5_INT2FLOAT_CONVERSIONS stays off: Octave 11.3.0's
 # ov-flt-cx-mat.cc doesn't compile with it.)
-for d in CURL CURL_CURL_H HDF5 HDF5_18 HDF5_H HDF5_UTF8 PORTAUDIO PORTAUDIO_H SNDFILE SNDFILE_H; do
+for d in CURL CURL_CURL_H HDF5 HDF5_18 HDF5_H HDF5_UTF8 PORTAUDIO PORTAUDIO_H SNDFILE SNDFILE_H JAVA; do
   sed -i "s#/\* \#undef HAVE_$d \*/#\#define HAVE_$d 1#" config.h
 done
 echo "configured in $B"

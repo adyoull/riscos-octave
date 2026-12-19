@@ -3,7 +3,7 @@
 # with the Octave Forge packages) and zip it with RISC OS filetypes.
 set -e
 . "$(dirname "$0")/env.sh"
-V=${1:-11.3.0-riscos9}
+V=${1:-11.3.0-riscos10}
 P=$W/out/package; O=$P/Octave; A=$O/'!Octave'
 rm -rf $P; mkdir -p $A/lib
 cp -r $REPO/app/'!Octave'/. $A/
@@ -12,7 +12,11 @@ cp $W/out/octave $A/octave,e1f
 $CC -O2 -Wall -static -o $W/out/octrun $REPO/tools/octrun/octrun.c
 $HOST-strip -o $A/OctRun,e1f $W/out/octrun
 cp $W/out/lib/libopenblas.so.0 $A/lib/libopenblas.so.0,e1f
+$HOST-strip -o $A/lib/libjdklink.so,e1f $W/out/lib/libjdklink.so
 cp -r $W/out/share $A/share
+# Java: octave.jar and the default options (java.opts: -Xmx256m)
+cp $W/out/octave.jar $A/share/octave/11.3.0/m/java/octave.jar,a91
+printf -- '-Xmx256m\n' > $A/share/octave/11.3.0/m/java/java.opts,fff
 cp -r $W/out/Forge $O/Forge
 # A package's compiled code is data (Octave loads it).
 for f in $O/Forge/*/ForgeCode; do mv "$f" "$f,ffd"; done

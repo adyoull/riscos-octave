@@ -1,0 +1,107 @@
+From 9f84c7fa9dcc9b41bcc7eb0cb2a74e60ad56e5f8 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 15:41:01 +0200
+Subject: [PATCH] RISC OS: Octave$JavaTrace, a trace of JDKLink waits and
+ Java's start
+
+---
+ libinterp/octave-value/ov-java.cc | 52 +++++++++++++++++++++++++++++++
+ 1 file changed, 52 insertions(+)
+
+diff --git a/libinterp/octave-value/ov-java.cc b/libinterp/octave-value/ov-java.cc
+index 307ce48..07f789e 100644
+--- a/libinterp/octave-value/ov-java.cc
++++ b/libinterp/octave-value/ov-java.cc
+@@ -89,14 +89,58 @@
+ #define TO_JNIENV(env) reinterpret_cast<JNIEnv *> (env)
+ 
+ #if defined (__riscos)
++#  include <cstdarg>
++#  include <cstdio>
++#  include <cstdlib>
++#  include <swis.h>
+ #  include "jdklink.h"
+ #  include "riscos-wimp.h"
+ 
+ static void terminate_jvm ();
+ 
++// Octave$JavaTrace names a file: each JDKLink wait is logged there (its
++// start, every second of it, and steps of Java's start), to find hangs.
++static FILE *s_java_trace = nullptr;
++static bool s_java_trace_checked = false;
++
++static void
++java_trace (const char *fmt, ...)
++{
++  if (! s_java_trace_checked)
++    {
++      s_java_trace_checked = true;
++      const char *f = std::getenv ("Octave$JavaTrace");
++      if (f && *f)
++        s_java_trace = std::fopen (f, "w");
++    }
++  if (! s_java_trace)
++    return;
++  int t = 0;
++  _swix (OS_ReadMonotonicTime, _OUT (0), &t);
++  std::fprintf (s_java_trace, "%8d ", t);
++  va_list a;
++  va_start (a, fmt);
++  std::vfprintf (s_java_trace, fmt, a);
++  va_end (a);
++  std::fputc ('\n', s_java_trace);
++  std::fflush (s_java_trace);
++}
++
+ static void
+ riscos_java_wait (unsigned waited_cs)
+ {
++  static unsigned s_calls = 0, s_last_waited = 0, s_last_logged = 0;
++  s_calls++;
++  if (waited_cs < s_last_waited)
++    s_last_logged = 0;          // a new wait
++  if (s_java_trace && ((waited_cs == 0 && s_last_waited != 0)
++                       || waited_cs >= s_last_logged + 100))
++    {
++      java_trace ("wait %u cs (hook call %u)", waited_cs, s_calls);
++      s_last_logged = waited_cs;
++    }
++  s_last_waited = waited_cs;
++
+   // A quick reply comes within the first polls; past 2 cs the call is a
+   // long one, so rest between looks.
+   if (waited_cs < 2)
+@@ -709,6 +753,7 @@ initialize_jvm ()
+   // which takes libjvm's place and passes each JNI call to a Java task of
+   // its own.  While it waits, the desktop must keep running, or that task
+   // never gets the processor.
++  java_trace ("initialize_jvm: libjdklink %s", jdklink_version ());
+   jdklink_set_wait_hook2 (riscos_java_wait);
+   JNI_CreateJavaVM_t create_vm
+     = reinterpret_cast<JNI_CreateJavaVM_t> (JNI_CreateJavaVM);
+@@ -843,8 +888,14 @@ initialize_jvm ()
+                                 octave::sys::file_ops::dir_sep_str () +
+                                 "java.opts");
+ 
++#if defined (__riscos)
++      java_trace ("JNI_CreateJavaVM: start");
++#endif
+       if (create_vm (&jvm, &current_env, m_vm_args.to_args ()) != JNI_OK)
+         {
++#if defined (__riscos)
++          java_trace ("JNI_CreateJavaVM: failed: %s", jdklink_error ());
++#endif
+ #if defined (__riscos)
+           jvm = nullptr;
+           error ("Java isn't available: %s", jdklink_error ());
+@@ -857,6 +908,7 @@ initialize_jvm ()
+   jvm_lib = lib;
+ 
+ #if defined (__riscos)
++  java_trace ("Java started");
+   // Sign off from JDKLink's server when Octave quits, so its log says
+   // "clean".  Safe in the close hook only because libjdklink 1.3's
+   // DestroyJavaVM sends BYE without waiting for a reply (nothing polls the
+-- 
+2.43.0
+

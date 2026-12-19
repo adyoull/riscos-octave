@@ -139,3 +139,10 @@ Checked and fine: `getaddrinfo`, non-blocking `connect`, `ioctl (FIONBIO)` and `
 - **31 left as is:** blocking writes pace playback (ARMx6, rc7: `sound` 1 s tone returned after 1.18 s, `playblocking` 1.23 s).
 - **32 closed:** with no sound module, the open fails with ENODEV.
 - Checked on the ARMx6 with build 161 (rc7): HDF5 round trip and v7.3 load, audioread/audiowrite, 1 out / 0 in, http, https through AcornSSL, `jsondecode (webread (…))`, `sound`, `playblocking`.
+
+## riscos10 work (19 Dec 2026): Java through libjdklink
+libjdklink 1.5 (from the RISC OS OpenJDK port) is linked into Octave in libjvm's place; its JNI calls go to !OpenJDK's OpenJDKLink task over a loopback TCP socket. UnixLib 5.0.3.14.
+
+No new UnixLib gaps. Checked and fine: loopback `socket`/`connect` (non-blocking, finished with `select` and `getsockopt (SO_ERROR)`), `send`/`recv` of the JNI messages, `fgets` of OpenJDKLink's status file, and Octave's wait hook resting the desktop with `Wimp_PollIdle` while a Java call runs.
+
+Two desktop freezes on the ARMX6 during the work were not UnixLib's: a close-hook call that waited for a reply nothing was polling for (fixed in libjdklink 1.3 by not waiting), and a second OpenJDKLink started while the first still held its output file, which stopped the desktop at the "Cannot open … for I/O redirection" prompt inside `Wimp_StartTask` (fixed in libjdklink 1.5, which looks for the running server first). MWC's brownout counter showed none during either.

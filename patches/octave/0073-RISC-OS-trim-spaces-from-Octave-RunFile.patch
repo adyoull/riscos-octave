@@ -1,0 +1,28 @@
+From e426e8ee40801eccab1dc5b00202e33f3fb94103 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:45:35 +0200
+Subject: [PATCH] RISC OS: trim spaces from Octave$RunFile
+
+---
+ libinterp/corefcn/riscos-desktop.cc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/libinterp/corefcn/riscos-desktop.cc b/libinterp/corefcn/riscos-desktop.cc
+index 9486ddb..841087c 100644
+--- a/libinterp/corefcn/riscos-desktop.cc
++++ b/libinterp/corefcn/riscos-desktop.cc
+@@ -1935,6 +1935,11 @@ the interpreter (workspace, history and file windows).
+   if (const char *f = std::getenv ("Octave$RunFile"))
+     {
+       std::string ro = f;
++      // "*Set Octave$RunFile name " keeps the trailing space: drop it
++      // (and any leading ones), or the file isn't found.
++      ro.erase (0, ro.find_first_not_of (" \t"));
++      std::size_t last = ro.find_last_not_of (" \t");
++      ro.erase (last == std::string::npos ? 0 : last + 1);
+       _swix (OS_SetVarVal, _INR (0, 4), "Octave$RunFile", nullptr, -1, 0, 0);
+       char ux[1024];
+       if (! ro.empty () && __unixify_std (ro.c_str (), ux, sizeof (ux), 0xFFF))
+-- 
+2.43.0
+

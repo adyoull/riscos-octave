@@ -24,6 +24,7 @@ build/60-freetype-libpng.sh
 build/65-gl2ps.sh               # gl2ps, for PDF, EPS, SVG from print
 build/66-rapidjson.sh           # RapidJSON headers, for jsonencode/jsondecode
 build/67-hdf5-audio-curl.sh     # HDF5, libsndfile, PortAudio (OSS), libcurl (AcornSSL)
+build/68-jdklink.sh             # libjdklink (Java link, from riscos-openjdk) and octave.jar
 build/70-octave-configure.sh    # bootstrap with the patched gnulib, configure
 build/80-octave-build.sh        # libraries, link, strip
 build/85-forge.sh               # Octave Forge packages: the Forge folder

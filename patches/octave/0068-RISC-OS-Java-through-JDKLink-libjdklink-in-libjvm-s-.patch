@@ -1,0 +1,78 @@
+From 14bcea71ae33f788e8121589f8ed74ec999adf0b Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 18:06:21 +0200
+Subject: [PATCH] RISC OS: Java through JDKLink (libjdklink in libjvm's
+ place)
+
+ov-java takes JNI_CreateJavaVM from the linked libjdklink, sets a wait
+hook that polls the Wimp (so the Java task can run while Octave waits for
+it), and reports jdklink_error () when Java isn't available.
+
+---
+ libinterp/octave-value/ov-java.cc | 31 ++++++++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/libinterp/octave-value/ov-java.cc b/libinterp/octave-value/ov-java.cc
+index 468a9ca..cf9d4b1 100644
+--- a/libinterp/octave-value/ov-java.cc
++++ b/libinterp/octave-value/ov-java.cc
+@@ -87,6 +87,17 @@
+ 
+ #define TO_JNIENV(env) reinterpret_cast<JNIEnv *> (env)
+ 
++#if defined (__riscos)
++#  include "jdklink.h"
++#  include "riscos-wimp.h"
++
++static void
++riscos_java_wait ()
++{
++  octave::riscos_wimp::poll_now ();
++}
++#endif
++
+ typedef jint (JNICALL *JNI_CreateJavaVM_t) (JavaVM **pvm, JNIEnv **penv,
+     void *args);
+ 
+@@ -685,11 +696,22 @@ initialize_jvm ()
+   octave::dynamic_library lib ("");
+   std::string jvm_lib_path;
+ 
++#if defined (__riscos)
++  // RISC OS: Octave is linked with libjdklink (from !OpenJDK's JDKLink),
++  // which takes libjvm's place and passes each JNI call to a Java task of
++  // its own.  While it waits, the desktop must keep running, or that task
++  // never gets the processor.
++  jdklink_set_wait_hook (riscos_java_wait);
++  JNI_CreateJavaVM_t create_vm
++    = reinterpret_cast<JNI_CreateJavaVM_t> (JNI_CreateJavaVM);
++  JNI_GetCreatedJavaVMs_t get_vm = JNI_GetCreatedJavaVMs;
++#else
+   // Check whether the Java VM library is already loaded or linked in.
+   JNI_CreateJavaVM_t create_vm = reinterpret_cast<JNI_CreateJavaVM_t>
+                                  (lib.search ("JNI_CreateJavaVM"));
+   JNI_GetCreatedJavaVMs_t get_vm = reinterpret_cast<JNI_GetCreatedJavaVMs_t>
+                                    (lib.search ("JNI_GetCreatedJavaVMs"));
++#endif
+ 
+   if (create_vm && get_vm)
+     jvm_lib_path = "linked in or loaded libraries";
+@@ -814,7 +836,14 @@ initialize_jvm ()
+                                 "java.opts");
+ 
+       if (create_vm (&jvm, &current_env, m_vm_args.to_args ()) != JNI_OK)
+-        error ("unable to start Java VM in %s", jvm_lib_path.c_str ());
++        {
++#if defined (__riscos)
++          jvm = nullptr;
++          error ("Java isn't available: %s", jdklink_error ());
++#else
++          error ("unable to start Java VM in %s", jvm_lib_path.c_str ());
++#endif
++        }
+     }
+ 
+   jvm_lib = lib;
+-- 
+2.43.0
+
