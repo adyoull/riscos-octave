@@ -1,0 +1,189 @@
+io 2.7.2 for RISC OS:
+- open a spreadsheet named without its extension (xlsread ("name", ...));
+- match sheet names without regard to case, as Excel and MATLAB do;
+- don't start Java at "pkg load io" or xlsread unless it's already running.
+
+- xlsopen mtchext indexed the file list with an index into the list of
+  extensions, so any file found other than .xls gave "flist(2): out of bound";
+  it also dropped the folder part of the name.
+- xlsopen kept ftype 0 for the file it found, so with no Java interface
+  nothing opened it and xlsread returned [].
+- __OCT_xlsx2oct__/__OCT_ods2oct__/__OCT_gnm2oct__: strcmpi for sheet names.
+- __init_io__, __exit_io__ and getinterfaces asked Java whether it works,
+  which starts !OpenJDK's OpenJDKLink (seconds), and __init_io__ then looked
+  for Java spreadsheet libraries in Unix and Windows places. On RISC OS
+  (Octave's __java_running__ (), RISC OS patch 0074, is the sign)
+  __init_io__ looks for jar files in OCTAVE_IO_JAVALIBS, else in the folder
+  Java beside !Octave and Forge, up to two folders down, and starts Java and
+  loads them only if there are some; __exit_io__ and getinterfaces leave
+  Java alone when it isn't running. The built-in OCT reader needs no Java.
+
+Reported on the ROOL forum by Norman Lawrence (20 Dec 2026).
+
+diff -ru a/inst/__exit_io__.m b/inst/__exit_io__.m
+--- a/inst/__exit_io__.m	2026-12-20 15:13:15.273897886 +0200
++++ b/inst/__exit_io__.m	2026-12-20 15:13:15.288905402 +0200
+@@ -53,11 +53,16 @@
+   ## Java spreadsheet I/O jars.
+   ## All we need to do is try to remove all Java spreadsheet class libs loaded
+   ## by chk_spreadsheet_support.m from the javaclasspath ...
++  if (exist ("__java_running__", "builtin") == 5 && ! __java_running__ ())
++    ## RISC OS port: no Java, so no jar files to take off the class path,
++    ## and asking would start Java (!OpenJDK's OpenJDKLink).
++  else
+   try
+     chk_spreadsheet_support ("", -1);
+   catch
+     warning ("Couldn't remove spreadsheet I/O javaclasspath entries while unloading io pkg\n");
+   end_try_catch
++  endif
+   ## .. followed by clearing binary modules.
+   clear -f cell2csv csv2cell col2num num2col csvconcat csvexplode
+ endfunction
+diff -ru a/inst/__init_io__.m b/inst/__init_io__.m
+--- a/inst/__init_io__.m	2026-12-20 13:37:18.002008370 +0200
++++ b/inst/__init_io__.m	2026-12-20 15:07:32.832654777 +0200
+@@ -45,6 +45,42 @@
+     # do nothing
+   end_try_catch
+ 
++  if (exist ("__java_running__", "builtin") == 5)
++    ## RISC OS port.  Starting Java here starts !OpenJDK's OpenJDKLink task,
++    ## which takes seconds, and the places searched below are Unix and
++    ## Windows ones.  So look in a RISC OS place instead, and start Java only
++    ## if there are jar files to load: OCTAVE_IO_JAVALIBS if it's set, else
++    ## the folder Java beside !Octave and Forge (inside the Octave folder).
++    jdir = getenv ("OCTAVE_IO_JAVALIBS");
++    if (any (strcmpi (jdir, {"no", "false", "0"})))
++      return;
++    endif
++    if (isempty (jdir))
++      home = OCTAVE_HOME ();
++      while (numel (home) > 1 && home(end) == "/")
++        home(end) = [];
++      endwhile
++      jdir = fullfile (fileparts (home), "Java");
++    endif
++    ## jar files here or up to two folders down, as chk_spreadsheet_support
++    ## searches
++    if (! isfolder (jdir) || isempty (glob ({fullfile(jdir, "*.jar"), ...
++                                             fullfile(jdir, "*", "*.jar"), ...
++                                             fullfile(jdir, "*", "*", "*.jar")})))
++      return;                       ## nothing to load: leave Java alone
++    endif
++    if (! isempty (javachk ("jvm")))
++      warning ("io: Java spreadsheet libraries in %s need !OpenJDK\n", jdir);
++      return;
++    endif
++    try
++      chk_spreadsheet_support (jdir, 0);
++    catch
++      warning ("(Automatic loading of spreadsheet I/O Java classlibs failed)\n");
++    end_try_catch
++    return;
++  endif
++
+   ## Java spreadsheet I/O jars.
+   ## First check if Java support is available
+   HAVE_JAVA = isempty (javachk ("jvm"));
+diff -ru a/inst/private/__OCT_gnm2oct__.m b/inst/private/__OCT_gnm2oct__.m
+--- a/inst/private/__OCT_gnm2oct__.m	2026-12-20 12:33:17.639949851 +0200
++++ b/inst/private/__OCT_gnm2oct__.m	2026-12-20 12:33:17.656535000 +0200
+@@ -34,7 +34,7 @@
+       error ("xls2oct: sheet number (%d) out of range (1 - %d)", wsh, numel (xls.sheets.sh_names));
+     endif
+   elseif (ischar (wsh))
+-    idx = find (strcmp (wsh, xls.sheets.sh_names));
++    idx = find (strcmpi (wsh, xls.sheets.sh_names), 1);
+     if (isempty (idx))
+       error ("xls2oct: sheet '%s' not found in file %s", wsh, xls.filename);
+     endif
+diff -ru a/inst/private/__OCT_ods2oct__.m b/inst/private/__OCT_ods2oct__.m
+--- a/inst/private/__OCT_ods2oct__.m	2026-12-20 12:33:17.633178772 +0200
++++ b/inst/private/__OCT_ods2oct__.m	2026-12-20 12:33:17.656490534 +0200
+@@ -34,7 +34,7 @@
+       error ("xls2/odsoct: sheet number (%d) out of range (1 - %d)", wsh, numel (ods.sheets.sh_names));
+     endif
+   elseif (ischar (wsh))
+-    idx = find (strcmp (wsh, ods.sheets.sh_names));
++    idx = find (strcmpi (wsh, ods.sheets.sh_names), 1);
+     if (isempty (idx))
+       error ("xls/ods2oct: sheet '%s' not found in file %s", wsh, ods.filename);
+     endif
+diff -ru a/inst/private/__OCT_xlsx2oct__.m b/inst/private/__OCT_xlsx2oct__.m
+--- a/inst/private/__OCT_xlsx2oct__.m	2026-12-20 12:33:17.627000124 +0200
++++ b/inst/private/__OCT_xlsx2oct__.m	2026-12-20 12:33:17.656460101 +0200
+@@ -33,7 +33,7 @@
+   ## If a worksheet if given, check if it's given by a name (string) or a number
+   if (ischar (wsh))
+     ## Search for requested sheet name
+-    id = find (strcmp (xls.sheets.sh_names, wsh));
++    id = find (strcmpi (xls.sheets.sh_names, wsh), 1);
+     if (isempty (id))
+       error ("xls2oct: cannot find sheet '%s' in file %s\n", wsh, xls.filename);
+     else
+diff -ru a/inst/private/getinterfaces.m b/inst/private/getinterfaces.m
+--- a/inst/private/getinterfaces.m	2026-12-20 13:26:46.327347083 +0200
++++ b/inst/private/getinterfaces.m	2026-12-20 13:26:46.339870788 +0200
+@@ -106,7 +106,16 @@
+   if (has_java)
+     if (isempty (tmp1))
+     ## Check Java support
+-      [tmp1, jcp] = __chk_java_sprt__ ();
++      if (exist ("__java_running__", "builtin") == 5 && ! __java_running__ ())
++        ## RISC OS port: Java isn't running in this Octave.  Don't start it
++        ## (that starts !OpenJDK's OpenJDKLink, which takes seconds) just to
++        ## look for Java spreadsheet readers; the OCT interface needs none.
++        ## Start Java first (e.g. javaaddpath for Apache POI) to use them.
++        tmp1 = 0;
++        jcp = {};
++      else
++        [tmp1, jcp] = __chk_java_sprt__ ();
++      endif
+       if (! tmp1)
+         ## No Java support found
+         tmp1 = 0;
+diff -ru a/inst/xlsopen.m b/inst/xlsopen.m
+--- a/inst/xlsopen.m	2026-12-20 12:33:17.620596952 +0200
++++ b/inst/xlsopen.m	2026-12-20 12:47:22.605741196 +0200
+@@ -346,6 +346,10 @@
+         else
+           filename = filnm;
+         endif
++        ## RISC OS port: take the file type from the file found (otherwise
++        ## ftype stays 0 and, with no Java, no interface opens the file)
++        [ftype, ~, ext] = __get_ftype__ (filename);
++        has_suffix = ! isempty (ext);
+       endif
+     endif
+   endif
+@@ -512,14 +516,20 @@
+ function fname = mtchext (fname, prefext)
+ 
+   ## In case of multiple files with same name, pick the one with preferred ext.
+-  flist = {dir([fname ".*"]).name};
+-  exts = cell2mat (cell2mat (regexpi (flist, '.*(\.\w+$)', "tokens")));
+-  ## Get first matching file extension. ismember() arg order = vital!
+-  extm = find (ismember (prefext, exts));
+-  if (! isempty (extm))
+-    fname = flist(extm);
+-  else
+-    fname = [fname prefext{1}];
+-  endif
++  ## (Fixed for the RISC OS port: the old code indexed the file list with an
++  ## index into prefext, so "xlsread ('name', ...)" failed whenever the file
++  ## found wasn't .xls; and it dropped the folder part of the name.)
++  d = dir ([fname ".*"]);
++  fdir = fileparts (fname);
++  for k = 1:numel (prefext)
++    for m = 1:numel (d)
++      [~, ~, e] = fileparts (d(m).name);
++      if (strcmpi (e, prefext{k}))
++        fname = fullfile (fdir, d(m).name);
++        return;
++      endif
++    endfor
++  endfor
++  fname = [fname prefext{1}];
+ 
+ endfunction

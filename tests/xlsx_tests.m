@@ -14,6 +14,16 @@ catch e
   say (out, "xlsread excel1 FAILED: %s\n", e.message);
 end
 try
+  ## riscos11: no extension, sheet name in another case, and no Java started
+  n3 = xlsread ("excel1", "data");
+  say (out, "no extension, lower-case sheet: %d\n", isequal (n3, n));
+  if (exist ("__java_running__", "builtin") == 5)
+    say (out, "Java started by io: %d\n", __java_running__ ());
+  endif
+catch e
+  say (out, "xlsread excel1 data FAILED: %s\n", e.message);
+end
+try
   A = magic (4);
   xlswrite ("out1.xlsx", A);
   B = xlsread ("out1.xlsx");

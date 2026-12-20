@@ -1,0 +1,46 @@
+From bd3f286513359f56600c02f125da4d8dfbe6a036 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 13:43:03 +0200
+Subject: [PATCH] RISC OS: __java_running__ () says whether Java is running
+ without starting it
+
+The io package uses it so that pkg load io and xlsread don't start
+!OpenJDK's OpenJDKLink just to look for Java spreadsheet readers.
+---
+ libinterp/octave-value/ov-java.cc | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/libinterp/octave-value/ov-java.cc b/libinterp/octave-value/ov-java.cc
+index 07f789e..6a5a839 100644
+--- a/libinterp/octave-value/ov-java.cc
++++ b/libinterp/octave-value/ov-java.cc
+@@ -3191,6 +3191,26 @@ and 0 otherwise.
+ #endif
+ }
+ 
++DEFUN (__java_running__, , ,
++       doc: /* -*- texinfo -*-
++@deftypefn {} {@var{tf} =} __java_running__ ()
++Internal function: true if this Octave has a Java VM running now.
++
++Unlike @code{usejava} and @code{javachk}, it never starts Java, so code can
++ask whether Java is in use without the cost of starting it.
++@end deftypefn */)
++{
++#if defined (HAVE_JAVA)
++
++  return ovl (jvm != nullptr);
++
++#else
++
++  return ovl (false);
++
++#endif
++}
++
+ DEFUN (__java_exit__, , ,
+        doc: /* -*- texinfo -*-
+ @deftypefn {} {} __java_exit__ ()
+-- 
+2.43.0
+

@@ -75,6 +75,7 @@ mkdir -p forge
     touch datatypes-1.6.3/.riscos-patched; }
   [ -f io-2.7.2/.riscos-patched ] || {
     patch -d io-2.7.2 -p1 < "$REPO"/patches/forge/io-2.7.2-xlsx-riscos.patch
+    patch -d io-2.7.2 -p1 < "$REPO"/patches/forge/io-2.7.2-names-riscos.patch
     touch io-2.7.2/.riscos-patched; }
 )
 

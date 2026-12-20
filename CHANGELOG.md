@@ -1,5 +1,10 @@
 # Changes
 
+## 11.3.0-riscos11 (20 December 2026)
+Fixed:
+- `xlsread ("name", ...)` without the file's extension failed with "flist(2): out of bound" (or returned nothing); sheet names are now matched without regard to case (`"sheet1"` finds `Sheet1`), as in Excel and MATLAB. Both are upstream io bugs. Reported by Norman Lawrence.
+- `pkg load io` and `xlsread` no longer start Java (and !OpenJDK's OpenJDKLink) just to look for Java spreadsheet readers; the built-in reader needs none. io now looks for Java spreadsheet libraries (jar files) in a RISC OS place: a folder called `Java` beside `!Octave` and `Forge` in the Octave folder, or the folder `OCTAVE_IO_JAVALIBS` names. It starts Java and loads them only if there are some (it used to search Unix and Windows folders). New built-in `__java_running__ ()` tells whether Java is running without starting it.
+
 ## 11.3.0-riscos10 (19 December 2026)
 New:
 - **Java.** `javaObject`, `javaMethod`, `javaArray`, `java_get`/`java_set`, `javaaddpath`, `javaclasspath`, `usejava ("jvm")` and Java exceptions as Octave errors work with **!OpenJDK 25.0.5-riscos1.2 or later**. Octave doesn't run a Java VM itself. Instead, libjdklink (from the RISC OS OpenJDK port, in `!Octave.lib`) passes each Java call to !OpenJDK's OpenJDKLink task, which starts on the first Java call. It quits by itself 2 minutes after the last program has finished with it (`OpenJDK$LinkLinger`). Octave keeps the desktop running while it waits for Java, and rests the machine during long Java calls.

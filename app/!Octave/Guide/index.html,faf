@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos10</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos11</span>
 </div>
 </header>
 <main>
@@ -654,7 +654,7 @@ y = filtfilt (b, a, x);</pre>
 <tr><td>Play a sound</td><td><code>sound (y, fs)</code> &middot; <code>p = audioplayer (y, fs); playblocking (p)</code></td></tr>
 <tr><td>Fetch a web page or file, https too</td><td><code>s = urlread ("https://www.riscosopen.org/");</code> &middot; <code>urlwrite (url, "page.html")</code></td></tr>
 <tr><td>Read data from a web service</td><td><code>d = jsondecode (webread (url));</code> (<code>webread</code> gives JSON as text)</td></tr>
-<tr><td>Read and write spreadsheets</td><td><code>pkg load io</code>, then <code>[num, txt, raw] = xlsread ("data.xlsx", "Sheet1");</code> &middot; <code>xlswrite ("out.xlsx", A)</code> &middot; <code>odsread</code> and <code>odswrite</code> for .ods</td></tr>
+<tr><td>Read and write spreadsheets</td><td><code>pkg load io</code>, then <code>[num, txt, raw] = xlsread ("data.xlsx", "Sheet1");</code> &middot; <code>xlswrite ("out.xlsx", A)</code> &middot; <code>odsread</code> and <code>odswrite</code> for .ods. The name can leave out <code>.xlsx</code>, and sheet names can be in any case (<code>"sheet1"</code> finds Sheet1).</td></tr>
 </table>
 <div class="box rem"><b class="label">REMEMBER</b>Secure (https) connections go through RISC OS's AcornSSL module, which checks each site's certificate. If it can't, AcornSSL asks you in a box of its own whether to go on. Spreadsheets are unpacked and packed with SparkFS, so it must be loaded.</div>
 <h4>Java</h4>
@@ -669,7 +669,7 @@ y = filtfilt (b, a, x);</pre>
 </table>
 <p>A Java error comes back as an Octave error that you can catch with <code>try</code>. Without !OpenJDK, Java calls give "Java isn't available: Java needs !OpenJDK".</p>
 <div class="box rem"><b class="label">REMEMBER</b>Every Java call is a message to another task, so it takes a few milliseconds: about 15 ms on a Raspberry Pi 4, more on slower machines. One call that does a lot of work in Java is quick; a loop of thousands of small calls is slow. Java can't call back into Octave yet (for example a Java button running an Octave function).</div>
-<div class="box tech"><b class="label">TECHNICAL STUFF</b>!OpenJDK's icon bar menu has <b>Quit OpenJDKLink</b>, and its Java details window shows which programs are using it. If you quit it while Octave is using it, Octave's next Java call says "Java stopped", and the one after starts Java again. <code>*Set OpenJDK$LinkLinger 0</code> keeps OpenJDKLink running until you quit it. If something goes wrong, <code>*Set Octave$JavaTrace &lt;file&gt;</code> before starting Octave, and <code>*Set JDKLink$Trace &lt;file&gt;</code>, write logs worth sending with a report.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>!OpenJDK's icon bar menu has <b>Quit OpenJDKLink</b>, and its Java details window shows which programs are using it. If you quit it while Octave is using it, Octave's next Java call says "Java stopped", and the one after starts Java again. <code>*Set OpenJDK$LinkLinger 0</code> keeps OpenJDKLink running until you quit it. If something goes wrong, <code>*Set Octave$JavaTrace &lt;file&gt;</code> before starting Octave, and <code>*Set JDKLink$Trace &lt;file&gt;</code>, write logs worth sending with a report. <code>pkg load io</code> and <code>xlsread</code> use their own spreadsheet reader and don't start Java. The io package looks for Java spreadsheet libraries (jar files) only in a folder called <b>Java</b> inside the Octave folder, beside <b>!Octave</b> and <b>Forge</b> (or the folder <code>OCTAVE_IO_JAVALIBS</code> names), and starts Java to load them only if there are some there.</div>
 <h4>Not there yet</h4>
 <table>
 <tr><th>Missing</th><th>What happens</th></tr>
