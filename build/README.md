@@ -3,7 +3,7 @@
 The scripts cross-compile on an x86-64 Linux machine. They were written from the commands used for 11.3.0-riscos1 and riscos2. Each step was run in turn while porting, but the scripts have not been run end to end on a clean machine as one sequence. If a step fails, its log and the matching section here should show why.
 
 ## What you need
-- **riscos-crossdev 1.15-mwc4** (GCC 10.2, with gfortran), built and installed, with **UnixLib 5.0.3.14** (`libunixlib.a` and headers) installed into it.
+- **riscos-crossdev 1.15-mwc4** (GCC 10.2, with gfortran), built and installed, with **UnixLib 5.0.3.16** (`libunixlib.a` and headers) installed into it.
 - A **riscos-crossdev checkout**, for `cmake/riscos.cmake`.
 - The **riscos-mesa devkit 20.3.5-27**:
   - its `include` and `lib/shared` provide EGL, GLU and MesaGPU;

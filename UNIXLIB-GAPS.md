@@ -146,3 +146,10 @@ libjdklink 1.5 (from the RISC OS OpenJDK port) is linked into Octave in libjvm's
 No new UnixLib gaps. Checked and fine: loopback `socket`/`connect` (non-blocking, finished with `select` and `getsockopt (SO_ERROR)`), `send`/`recv` of the JNI messages, `fgets` of OpenJDKLink's status file, and Octave's wait hook resting the desktop with `Wimp_PollIdle` while a Java call runs.
 
 Two desktop freezes on the ARMX6 during the work were not UnixLib's: a close-hook call that waited for a reply nothing was polling for (fixed in libjdklink 1.3 by not waiting), and a second OpenJDKLink started while the first still held its output file, which stopped the desktop at the "Cannot open … for I/O redirection" prompt inside `Wimp_StartTask` (fixed in libjdklink 1.5, which looks for the running server first). MWC's brownout counter showed none during either.
+
+## riscos12 work (22 Dec 2026): UnixLib 5.0.3.15, MWC 1.18
+Relinked with UnixLib 5.0.3.15 (only `stdlib.h` changed among the headers). Nothing in Octave needed changing.
+
+**Gap 33, a thread can't name itself as soon as it starts.** `pthread_setname_np (pthread_self (), …)` at the start of a thread on a worker core sets UnixLib's name, but often not MWC's (!Cores, `*MWCInfo`): `__ul_mwc_set_name` needs `thread->mwc_handle`, which the creator stores only after `MWC_ThreadCreate` (and `MWC_SetPriority`, `MWC_ThreadInfo`) have returned, and by then the new thread may have run. Seen with OpenBLAS's pool threads on RISC OS on Linux (MWC 1.18): named from inside the thread, !Cores showed the program's name; named by the creator after `pthread_create`, "BLAS 1". Octave works round it (the creator names them). A fix in UnixLib: when the thread names itself on a worker, pass 0 for "the calling aux thread" (MWC_SetThreadName allows it), or store the handle before the thread can run.
+
+**UnixLib 5.0.3.16 (22 Dec 2026):** gap 33 is fixed (P169). 5.0.3.16 also fixes 5.0.3.15's lost registers after a SIGSEGV/SIGILL handler that carries on; Octave has no such handler, so it wasn't affected, but it moves to 5.0.3.16. Octave keeps naming the OpenBLAS threads from their creator, which works either way.

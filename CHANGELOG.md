@@ -1,5 +1,13 @@
 # Changes
 
+## 11.3.0-riscos12 (23 December 2026)
+Multicore (MWC):
+- With MWC loaded, Octave's Wimp_Poll uses MWC's forward word as its poll word, so when one of Octave's threads on a worker core needs core 0, Octave gets its turn at once instead of at the next key press or redraw. Without MWC (or with `Octave$NoMWC`) nothing changes.
+- Sound played in the background with `play` keeps playing while Octave waits at the prompt. It used to slow down there, often to about a quarter of its speed on an ARMX6, with or without MWC.
+- The threads have names in MWC's !Cores: "BLAS 1", "BLAS 2"… for OpenBLAS's threads and "Octave signals" for the signal watcher.
+
+Built with UnixLib 5.0.3.16.
+
 ## 11.3.0-riscos11 (20 December 2026)
 Fixed:
 - `xlsread ("name", ...)` without the file's extension failed with "flist(2): out of bound" (or returned nothing); sheet names are now matched without regard to case (`"sheet1"` finds `Sheet1`), as in Excel and MATLAB. Both are upstream io bugs. Reported by Norman Lawrence.

@@ -1,0 +1,177 @@
+From 9535a9f4ded4349496e6b1a4c82883df6a569b8c Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:55:06 +0200
+Subject: [PATCH] RISC OS: keep sound playing while Octave waits at the prompt
+
+audioplayer's play and resume record the stream; while one is active,
+the wait at the prompt is a 2 cs Wimp_PollIdle rather than a Wimp_Poll
+with null events off (riscos_wimp::set_busy_check).  PortAudio's thread
+needs Octave's turns: without MWC it runs only in them, and with MWC its
+SWIs are served in them.  On the ARMX6 a 3 s tone played from the prompt
+had got through 0.8 s of sound after 5.4 s without MWC, and 2.2 s after
+5.3 s with MWC (one earlier run kept up); now both finish on time.
+---
+ libinterp/dldfcn/audiodevinfo.cc | 50 ++++++++++++++++++++++++++++++++
+ liboctave/util/riscos-wimp.cc    | 19 ++++++++++++
+ liboctave/util/riscos-wimp.h     |  9 ++++++
+ 3 files changed, 78 insertions(+)
+
+diff --git a/libinterp/dldfcn/audiodevinfo.cc b/libinterp/dldfcn/audiodevinfo.cc
+index c8e1acc..8fd7272 100644
+--- a/libinterp/dldfcn/audiodevinfo.cc
++++ b/libinterp/dldfcn/audiodevinfo.cc
+@@ -56,10 +56,47 @@
+ #  include <portaudio.h>
+ #endif
+ 
++#if defined (__riscos)
++#  include "riscos-wimp.h"
++#endif
++
+ OCTAVE_BEGIN_NAMESPACE(octave)
+ 
+ #if defined (HAVE_PORTAUDIO)
+ 
++#if defined (__riscos)
++// RISC OS port: streams that may be playing in the background.
++// PortAudio's thread needs Octave's turns (on core 0 without MWC; for its
++// SWIs with MWC), so while one plays Octave rests at the prompt with
++// Wimp_PollIdle instead of waiting for an event
++// (riscos_wimp::set_busy_check).
++static std::vector<PaStream *> s_riscos_streams;
++
++static bool
++riscos_streams_busy ()
++{
++  auto& v = s_riscos_streams;
++  v.erase (std::remove_if (v.begin (), v.end (),
++                           [] (PaStream *s) { return Pa_IsStreamActive (s) != 1; }),
++           v.end ());
++  return ! v.empty ();
++}
++
++static void
++riscos_stream_started (PaStream *s)
++{
++  s_riscos_streams.push_back (s);
++  riscos_wimp::set_busy_check (riscos_streams_busy);
++}
++
++static void
++riscos_stream_gone (PaStream *s)
++{
++  auto& v = s_riscos_streams;
++  v.erase (std::remove (v.begin (), v.end (), s), v.end ());
++}
++#endif
++
+ static PaSampleFormat
+ bits_to_format (int bits)
+ {
+@@ -899,6 +936,10 @@ audioplayer::~audioplayer ()
+       stop ();
+     }
+ 
++#if defined (__riscos)
++  if (m_stream)
++    riscos_stream_gone (m_stream);
++#endif
+   Pa_Terminate ();  // PortAudio required cleanup
+ }
+ 
+@@ -1181,6 +1222,9 @@ audioplayer::play ()
+   err = Pa_StartStream (m_stream);
+   if (err != paNoError)
+     error ("audioplayer: failed to start audio playback stream");
++#if defined (__riscos)
++  riscos_stream_started (m_stream);
++#endif
+ }
+ 
+ void
+@@ -1205,6 +1249,9 @@ audioplayer::resume ()
+   err = Pa_StartStream (m_stream);
+   if (err != paNoError)
+     error ("audioplayer: failed to start audio playback stream");
++#if defined (__riscos)
++  riscos_stream_started (m_stream);
++#endif
+ }
+ 
+ PaStream *
+@@ -1229,6 +1276,9 @@ audioplayer::stop ()
+         error ("audioplayer: failed to stop audio playback stream");
+     }
+ 
++#if defined (__riscos)
++  riscos_stream_gone (get_stream ());
++#endif
+   err = Pa_CloseStream (get_stream ());
+   if (err != paNoError)
+     error ("audioplayer: failed to close audio playback stream");
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index 2ccce61..bb73d7e 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -1248,12 +1248,30 @@ mwc_forward_stop ()
+     _swix (OS_Module, _IN (0) | _IN (2), 7, p);
+ }
+ 
++static bool (*s_busy_check) () = nullptr;
++
++void
++set_busy_check (bool (*f) ())
++{
++  s_busy_check = f;
++}
++
+ // One Wimp_Poll.  Returns the reason.
+ static int
+ poll_once (bool block_wait, int idle_cs = 0)
+ {
+   read_output ();
+ 
++  // Background work (see set_busy_check): rest 2 cs at a time rather than
++  // wait for an event.  Also with MWC: the forward word gets Octave a turn
++  // for each forwarded SWI, but sound played from the prompt still went at
++  // about a third of its speed on the ARMX6 without this.
++  if (block_wait && s_busy_check && s_busy_check ())
++    {
++      block_wait = false;
++      idle_cs = 2;
++    }
++
+   static int blk[64];
+   _kernel_swi_regs r;
+   r.r[0] = (block_wait && ! s_dragging && ! s_track_motion ? 1 : 0);   // nulls when dragging
+@@ -4136,6 +4154,7 @@ void clear () { }
+ int columns () { return 80; }
+ void poll_now () { }
+ void poll_idle (int) { }
++void set_busy_check (bool (*) ()) { }
+ void loading_poll () { }
+ void add_window (int, const window_handler&) { }
+ void on_drag_end (const std::function<void (int *)>&) { }
+diff --git a/liboctave/util/riscos-wimp.h b/liboctave/util/riscos-wimp.h
+index 15b85fc..50c78c8 100644
+--- a/liboctave/util/riscos-wimp.h
++++ b/liboctave/util/riscos-wimp.h
+@@ -60,6 +60,15 @@ extern OCTAVE_API void poll_now ();
+ // As poll_now, but the first poll is a Wimp_PollIdle that returns no
+ // sooner than CS centiseconds from now unless an event comes.
+ extern OCTAVE_API void poll_idle (int cs);
++
++// Something that needs Octave's other threads to keep running while it
++// waits at the prompt (sound playing in the background).  Without MWC
++// those threads run on core 0 only in Octave's turn, and with MWC their
++// SWIs are served in Octave's turn; at the prompt Octave waits in
++// Wimp_Poll with null events off, so they would slow or stop until the
++// next key.  While F returns true, the wait at the prompt is a
++// Wimp_PollIdle of 2 cs instead.
++extern OCTAVE_API void set_busy_check (bool (*f) ());
+ // While Octave starts (until the first prompt): poll the Wimp if it is
+ // time to, so the desktop doesn't stop.  Cheap to call often.
+ extern OCTAVE_API void loading_poll ();
+-- 
+2.43.0
+

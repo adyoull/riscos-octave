@@ -1,7 +1,7 @@
 # env.sh: settings shared by every build step. Source it: . build/env.sh
 # Change the four paths at the top to suit your machine.
 
-# riscos-crossdev 1.15-mwc4 toolchain, with UnixLib 5.0.3.14
+# riscos-crossdev 1.15-mwc4 toolchain, with UnixLib 5.0.3.16
 # (libunixlib.a and headers) installed into it.
 : "${RISCOS_TOOLCHAIN:=$HOME/riscos/toolchain}"
 # A checkout of riscos-crossdev (for cmake/riscos.cmake).

@@ -35,7 +35,7 @@ Built into the program (each licence is in the file of that name):
   stb_image 2.34,      public domain or MIT: stb
   stb_image_write 1.19
   gnulib               GPL v3 or later (part of Octave's source)
-  UnixLib 5.0.3.14     the C library: UnixLib
+  UnixLib 5.0.3.16     the C library: UnixLib
   libgfortran          GCC 10.2's Fortran runtime, under the GPL v3 with
                        the GCC Runtime Library Exception
 

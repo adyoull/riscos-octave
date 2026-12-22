@@ -1,0 +1,65 @@
+From 2764760375249d9bcd3d3195664da781602984c8 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:07:06 +0200
+Subject: [PATCH] RISC OS: name the pool's threads ("BLAS n") for MWC's !Cores
+
+Named by the creator after pthread_create: a thread naming itself can
+run before UnixLib has its MWC handle, and MWC then keeps the old name.
+---
+ driver/others/blas_server.c | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/driver/others/blas_server.c b/driver/others/blas_server.c
+index 884078b..fffa89a 100644
+--- a/driver/others/blas_server.c
++++ b/driver/others/blas_server.c
+@@ -376,6 +376,21 @@ int openblas_getaffinity(int thread_idx, size_t cpusetsize, cpu_set_t* cpu_set)
+ }
+ #endif
+ 
++#ifdef OS_RISCOS
++/* RISC OS port: a name for MWC's !Cores, which shows each thread on the
++   worker cores (MWC keeps 15 characters).  Set by the creator once
++   pthread_create has returned: a new thread naming itself can run before
++   UnixLib has recorded its MWC handle, and the name is then UnixLib's
++   alone.  Without MWC the name is UnixLib's alone anyway. */
++extern int pthread_setname_np (pthread_t, const char *);
++static void riscos_name_blas_thread (pthread_t t, BLASLONG i)
++{
++  char name[16];
++  snprintf (name, sizeof name, "BLAS %ld", (long) i + 1);
++  pthread_setname_np (t, name);
++}
++#endif
++
+ static void* blas_thread_server(void *arg){
+ 
+   /* Thread identifier */
+@@ -590,6 +605,9 @@ int blas_thread_init(void){
+ #else
+       ret=pthread_create(&blas_threads[i], NULL,
+ 		     &blas_thread_server, (void *)i);
++#endif
++#ifdef OS_RISCOS
++      if (ret == 0) riscos_name_blas_thread(blas_threads[i], i);
+ #endif
+       if(ret!=0){
+ 	struct rlimit rlim;
+@@ -911,8 +929,12 @@ void goto_set_num_threads(int num_threads) {
+       pthread_create(&blas_threads[i], &attr,
+ 		     &blas_thread_server, (void *)i);
+ #else
+-      pthread_create(&blas_threads[i], NULL,
+-		     &blas_thread_server, (void *)i);
++      if (pthread_create(&blas_threads[i], NULL,
++		     &blas_thread_server, (void *)i) == 0) {
++#ifdef OS_RISCOS
++        riscos_name_blas_thread(blas_threads[i], i);
++#endif
++      }
+ #endif
+     }
+ 
+-- 
+2.43.0
+

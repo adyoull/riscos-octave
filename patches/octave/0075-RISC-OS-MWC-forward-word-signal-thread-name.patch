@@ -1,0 +1,173 @@
+From 4390bb192d676c9fbe0985f11b2dfcd83642bf2c Mon Sep 17 00:00:00 2001
+From: Andrew Youll <adyoull@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:07:06 +0200
+Subject: [PATCH] RISC OS: MWC's forward word as Wimp_Poll's poll word; name
+ the signal thread
+
+With MWC loaded, Octave's threads run on the worker cores, and a SWI a
+worker can't answer waits for Octave's turn on core 0.  At the prompt
+Octave waits in Wimp_Poll with null events off, so that turn could be
+long in coming.  MWC_SetForwardWord (level 7) gives MWC a word in the
+RMA that it sets whenever a worker forwards a SWI; as the poll word it
+gets Octave its turn at once.  poll_now and poll_idle stop draining at
+that reason too.  Without MWC, or with Octave$NoMWC, nothing changes.
+
+The signal-watcher thread is named "Octave signals" for !Cores.
+---
+ liboctave/util/riscos-wimp.cc            | 79 ++++++++++++++++++++++--
+ liboctave/wrappers/cxx-signal-helpers.cc |  4 ++
+ 2 files changed, 78 insertions(+), 5 deletions(-)
+
+diff --git a/liboctave/util/riscos-wimp.cc b/liboctave/util/riscos-wimp.cc
+index df01448..2ccce61 100644
+--- a/liboctave/util/riscos-wimp.cc
++++ b/liboctave/util/riscos-wimp.cc
+@@ -1198,6 +1198,56 @@ data_load (int *blk)
+ // ---------------------------------------------------------------------
+ // Polling
+ 
++// MWC's forward word.  Octave's threads (OpenBLAS's pool, PortAudio's,
++// the signal watcher) run on MWC's worker cores when MWC is loaded.  A SWI
++// one of them makes that a worker can't answer waits for Octave's own turn
++// on core 0; at the prompt Octave sits in Wimp_Poll with null events off,
++// so that turn might not come until a key is pressed (sound played with
++// "play" stalled).  MWC stores 1 in this word whenever one of the task's
++// threads forwards a SWI, and the word is Wimp_Poll's poll word, so the
++// Wimp gives Octave its turn at once.  Without MWC (or with Octave$NoMWC)
++// nothing changes.  The word must be in the RMA.
++static volatile int *s_fwd_word = nullptr;
++static int s_fwd_swi = 0;
++
++static void
++mwc_forward_start ()
++{
++  if (std::getenv ("Octave$NoMWC"))
++    return;
++  int info = 0;
++  if (_swix (OS_SWINumberFromString, _IN (1) | _OUT (0), "MWC_Info", &info))
++    return;                                   // no MWC
++  int chunk = 0, level = 0;
++  if (_swix (info | 0x20000, _OUTR (7, 8), &chunk, &level) || level < 7)
++    return;
++  void *p = nullptr;
++  if (_swix (OS_Module, _IN (0) | _IN (3) | _OUT (2), 6, 4, &p) || ! p)
++    return;
++  *static_cast<volatile int *> (p) = 0;
++  int swi = (chunk + 24) | 0x20000;           // XMWC_SetForwardWord
++  if (_swix (swi, _IN (0), p))
++    {
++      _swix (OS_Module, _IN (0) | _IN (2), 7, p);
++      return;
++    }
++  s_fwd_word = static_cast<volatile int *> (p);
++  s_fwd_swi = swi;
++  dbg ("MWC level %d: forward word at %p", level, p);
++}
++
++static void
++mwc_forward_stop ()
++{
++  if (! s_fwd_word)
++    return;
++  void *p = const_cast<int *> (s_fwd_word);
++  s_fwd_word = nullptr;
++  // Free it only once MWC has let go of it.
++  if (! _swix (s_fwd_swi, _IN (0), 0))
++    _swix (OS_Module, _IN (0) | _IN (2), 7, p);
++}
++
+ // One Wimp_Poll.  Returns the reason.
+ static int
+ poll_once (bool block_wait, int idle_cs = 0)
+@@ -1208,6 +1258,11 @@ poll_once (bool block_wait, int idle_cs = 0)
+   _kernel_swi_regs r;
+   r.r[0] = (block_wait && ! s_dragging && ! s_track_motion ? 1 : 0);   // nulls when dragging
+   r.r[1] = reinterpret_cast<int> (blk);
++  if (s_fwd_word)
++    {
++      r.r[0] |= 1 << 22;                       // MWC's forward word
++      r.r[3] = reinterpret_cast<int> (const_cast<int *> (s_fwd_word));
++    }
+   int reason;
+   if (idle_cs > 0 && ! block_wait)
+     {
+@@ -1220,6 +1275,8 @@ poll_once (bool block_wait, int idle_cs = 0)
+     }
+   else
+     reason = swi_r0 (Wimp_Poll, r);
++  if (s_fwd_word)
++    *s_fwd_word = 0;     // reason 13: a worker forwarded a SWI; served now
+   if (s_dbg && (reason == 10 || (reason == 2 && blk[0] != s_console)))
+     dbg ("event %d: window %d, %d %d %d %d, scroll %d %d, behind %d, %d %d",
+          reason, blk[0], blk[1], blk[2], blk[3], blk[4], blk[5], blk[6],
+@@ -1608,9 +1665,14 @@ poll_now ()
+     return;
+ 
+   // Until the Wimp has nothing more for us (null event), at most a few.
++  // A forward-word return (13) also ends it: the SWIs are served in this
++  // turn, and while workers keep forwarding it would come back each time.
+   for (int k = 0; k < 32; k++)
+-    if (poll_once (false) == 0)
+-      break;
++    {
++      int reason = poll_once (false);
++      if (reason == 0 || reason == 13)
++        break;
++    }
+ }
+ 
+ void
+@@ -1620,11 +1682,15 @@ poll_idle (int cs)
+     return;
+ 
+   // One rest of up to cs centiseconds, then whatever else is waiting.
+-  if (poll_once (false, cs) == 0)
++  int first = poll_once (false, cs);
++  if (first == 0 || first == 13)
+     return;
+   for (int k = 0; k < 32; k++)
+-    if (poll_once (false) == 0)
+-      break;
++    {
++      int reason = poll_once (false);
++      if (reason == 0 || reason == 13)
++        break;
++    }
+ }
+ 
+ static void
+@@ -3935,6 +4001,7 @@ close_down ()
+   dbg ("streams restored");
+   if (s_font)
+     _swix (Font_LoseFont, _IN (0), s_font);
++  mwc_forward_stop ();
+   _swix (Wimp_CloseDown, _INR (0, 1), s_task, 0x4B534154);
+   dbg ("Wimp_CloseDown done");
+   std::fflush (stdout);
+@@ -4001,6 +4068,8 @@ start (const std::string& name)
+       }
+   }
+ 
++  mwc_forward_start ();
++
+   _kernel_oserror *fe = _swix (Font_FindFont, _INR (1, 5) | _OUT (0),
+                                "Corpus.Medium", 12 * 16, 12 * 16, 0, 0,
+                                &s_font);
+diff --git a/liboctave/wrappers/cxx-signal-helpers.cc b/liboctave/wrappers/cxx-signal-helpers.cc
+index 7862875..12c8858 100644
+--- a/liboctave/wrappers/cxx-signal-helpers.cc
++++ b/liboctave/wrappers/cxx-signal-helpers.cc
+@@ -201,6 +201,10 @@ octave_create_interrupt_watcher_thread (octave_sig_handler *handler)
+       // FIXME: what else should we do?
+       abort ();
+     }
++#  if defined (__riscos)
++  // RISC OS port: a name for MWC's !Cores (MWC keeps 15 characters).
++  pthread_setname_np (sighandler_thread_id, "Octave signals");
++#  endif
+ #else
+   octave_unblock_async_signals ();
+ 
+-- 
+2.43.0
+

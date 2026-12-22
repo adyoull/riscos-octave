@@ -58,7 +58,7 @@ a { color:#1a6a7a; }
 <h1>Octave for RISC OS User Guide</h1>
 <p>Numbers, data and plots on the RISC OS desktop, with GNU Octave</p>
 <p>Start here if you've never used Octave or MATLAB. If you have, the Technical Stuff boxes and Chapter 25 are for you.</p>
-<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos11</span>
+<span class="badge">GNU Octave 11.3.0 &middot; RISC OS release 11.3.0-riscos12</span>
 </div>
 </header>
 <main>
@@ -641,7 +641,7 @@ y = filtfilt (b, a, x);</pre>
 
 <h3 class="chapter" id="ch22"><span>22</span> Speed, and what isn't there yet</h3>
 <h4>Speed</h4>
-<p>Octave works fastest on whole tables at once. <code>y = 2 * x</code> on a million numbers is quick; a loop doing one number at a time is slow, as it is on every computer. Matrix work (multiplying, solving, eigenvalues) uses OpenBLAS, and the other cores of the processor when MWC is installed. To run on one core only, <code>*Set Octave$NoMWC 1</code> before starting Octave.</p>
+<p>Octave works fastest on whole tables at once. <code>y = 2 * x</code> on a million numbers is quick; a loop doing one number at a time is slow, as it is on every computer. Matrix work (multiplying, solving, eigenvalues) uses OpenBLAS, and the other cores of the processor when MWC is installed. To run on one core only, <code>*Set Octave$NoMWC 1</code> before starting Octave. In MWC's !Cores, Octave's threads on the other cores are called <b>BLAS 1</b>, <b>BLAS 2</b> and so on, plus <b>Octave signals</b>.</p>
 <h4>Sparse matrices and stiff equations</h4>
 <p>Octave on RISC OS includes SuiteSparse and SUNDIALS, so sparse matrices work as on any other system: <code>\</code>, <code>lu</code>, <code>chol</code> and <code>qr</code> on a sparse matrix use UMFPACK, CHOLMOD and SPQR, and the stiff solvers <code>ode15s</code> and <code>ode15i</code> (and <code>decic</code>, for their starting values) use SUNDIALS, with KLU when you give a sparse Jacobian.</p>
 <div class="box tip"><b class="label">TIP</b>If <code>ode15s</code> stops at once with "IDASolve failed", its first step was too big for the problem (this happens in Octave on every system). Give it a small one: <code>ode15s (f, tspan, y0, odeset ("InitialStep", 1e-6))</code>.</div>
@@ -651,7 +651,7 @@ y = filtfilt (b, a, x);</pre>
 <tr><td>Save variables in an HDF5 file, and load one</td><td><code>save -hdf5 results.h5 x y</code> &middot; <code>load results.h5</code></td></tr>
 <tr><td>Load a MATLAB v7.3 <code>.mat</code> file</td><td><code>load data.mat</code> (older .mat files work too)</td></tr>
 <tr><td>Read and write sound files (WAV, AIFF, AU and other uncompressed formats)</td><td><code>[y, fs] = audioread ("tone.wav");</code> &middot; <code>audiowrite ("out.wav", y, fs)</code> &middot; <code>audioinfo ("tone.wav")</code></td></tr>
-<tr><td>Play a sound</td><td><code>sound (y, fs)</code> &middot; <code>p = audioplayer (y, fs); playblocking (p)</code></td></tr>
+<tr><td>Play a sound</td><td><code>sound (y, fs)</code> &middot; <code>p = audioplayer (y, fs); playblocking (p)</code> &middot; <code>play (p)</code> to carry on working while it plays</td></tr>
 <tr><td>Fetch a web page or file, https too</td><td><code>s = urlread ("https://www.riscosopen.org/");</code> &middot; <code>urlwrite (url, "page.html")</code></td></tr>
 <tr><td>Read data from a web service</td><td><code>d = jsondecode (webread (url));</code> (<code>webread</code> gives JSON as text)</td></tr>
 <tr><td>Read and write spreadsheets</td><td><code>pkg load io</code>, then <code>[num, txt, raw] = xlsread ("data.xlsx", "Sheet1");</code> &middot; <code>xlswrite ("out.xlsx", A)</code> &middot; <code>odsread</code> and <code>odswrite</code> for .ods. The name can leave out <code>.xlsx</code>, and sheet names can be in any case (<code>"sheet1"</code> finds Sheet1).</td></tr>
